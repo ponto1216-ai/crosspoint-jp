@@ -501,10 +501,10 @@ void SettingsActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto layout = UiLayout::from(renderer);
   const bool isLyraTheme = SETTINGS.uiTheme != CrossPointSettings::UI_THEME::CLASSIC;
-  const bool compactX4Landscape = layout.landscape && !gpio.deviceIsX3();
+  const bool compactX4Landscape = layout.landscape && !gpio.usesSplitSideButtonHints();
   Rect contentArea = layout.content;
   if (layout.landscape) {
-    if (gpio.deviceIsX3()) {
+    if (gpio.usesSplitSideButtonHints()) {
       constexpr int sideHintWidth = 54;
       contentArea.width -= sideHintWidth;
       if (!layout.frontHintsOnLeft) contentArea.x += sideHintWidth;
@@ -527,8 +527,8 @@ void SettingsActivity::render(RenderLock&&) {
   constexpr int x3LyraInset = 15;
   constexpr int x4RightInset = 12;
   const int x3Inset = isLyraTheme ? x3LyraInset : x3ClassicInset;
-  const int listLeftInset = layout.landscape ? 0 : (gpio.deviceIsX3() ? x3Inset : 0);
-  const int listRightInset = layout.landscape ? 0 : (gpio.deviceIsX3() ? x3Inset : x4RightInset);
+  const int listLeftInset = layout.landscape ? 0 : (gpio.usesSplitSideButtonHints() ? x3Inset : 0);
+  const int listRightInset = layout.landscape ? 0 : (gpio.usesSplitSideButtonHints() ? x3Inset : x4RightInset);
 
   GUI.drawHeader(renderer,
                  Rect{contentArea.x, contentArea.y + metrics.topPadding + hintGutterHeight, contentArea.width,

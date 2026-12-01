@@ -205,7 +205,7 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
   constexpr int landscapeHintGutterWidth = 100;
   constexpr int landscapeSideHintGutterWidth = 54;
   const bool isLandscape = isLandscapeCw || isLandscapeCcw;
-  const bool isX3Portrait = gpio.deviceIsX3() && !isLandscape;
+  const bool isX3Portrait = gpio.usesSplitSideButtonHints() && !isLandscape;
   const int frontHintGutterWidth = isLandscape ? landscapeHintGutterWidth : 0;
   // X3 places its two side-button hints on the left and right edges in portrait.
   // Keep menu labels clear of the 30 px hint strips.
@@ -215,7 +215,7 @@ void EpubReaderMenuActivity::render(RenderLock&&) {
   const int contentWidth = pageWidth - frontHintGutterWidth - sideHintGutterWidth - (isX3Portrait ? 30 : 0);
   // On X4 counter-clockwise landscape, the two side-button hints sit along
   // the logical top edge. Move the centered reader header below them.
-  const bool hasTopSideHints = !editingValue && !gpio.deviceIsX3() && isLandscapeCcw;
+  const bool hasTopSideHints = !editingValue && !gpio.usesSplitSideButtonHints() && isLandscapeCcw;
   const int hintGutterHeight = isPortraitInverted ? 50 : (hasTopSideHints ? 35 : 0);
   const int contentY = hintGutterHeight;
 

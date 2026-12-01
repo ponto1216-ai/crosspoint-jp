@@ -366,7 +366,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   auto uiLayout = UiLayout::from(renderer);
   if (uiLayout.landscape) {
-    if (gpio.deviceIsX3()) {
+    if (gpio.usesSplitSideButtonHints()) {
       constexpr int sideHintWidth = 54;
       uiLayout.content.width -= sideHintWidth;
       if (!uiLayout.frontHintsOnLeft) uiLayout.content.x += sideHintWidth;
@@ -412,7 +412,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   const bool isPassword = (inputType == InputType::Password);
   int availableWidth = contentWidth;
-  if (!uiLayout.landscape && gpio.deviceIsX3()) {
+  if (!uiLayout.landscape && gpio.usesSplitSideButtonHints()) {
     availableWidth -= 2 * metrics.sideButtonHintsWidth;
   }
   const int fieldMargin = (contentWidth - availableWidth * metrics.keyboardTextFieldWidthPercent / 100) / 2;

@@ -33,17 +33,25 @@ jobs:
       - name: Build Yomuka RC
         env:
           CROSSPOINT_RC_HASH: ${{ env.SHORT_SHA }}
-        run: pio run -e gh_release
+        run: |
+          pio run -e gh_release
+          pio run -e x4c_release
 
       - name: Rename firmware files
         run: |
           cp .pio/build/gh_release/firmware.bin firmware.bin
+          cp .pio/build/x4c_release/firmware.bin firmware-x4-classic.bin
+          cp .pio/build/gh_release/bootloader.bin bootloader.bin
+          cp .pio/build/gh_release/partitions.bin partitions.bin
+          sha256sum firmware.bin firmware-x4-classic.bin bootloader.bin partitions.bin > SHA256SUMS.txt
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Yomuka-RC-${{ env.BRANCH_SUFFIX }}
           path: |
-            .pio/build/gh_release/bootloader.bin
-            .pio/build/gh_release/partitions.bin
+            bootloader.bin
+            partitions.bin
             firmware.bin
+            firmware-x4-classic.bin
+            SHA256SUMS.txt

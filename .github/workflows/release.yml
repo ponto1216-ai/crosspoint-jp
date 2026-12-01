@@ -58,6 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           pio run -e gh_release | tee pio.log
+          pio run -e x4c_release | tee pio-x4-classic.log
 
           firmware="$(find .pio/build -maxdepth 3 -type f -path "*/firmware.bin" | grep "/gh_release/" | head -n1)"
           bootloader="$(find .pio/build -maxdepth 3 -type f -path "*/bootloader.bin" | grep "/gh_release/" | head -n1)"
@@ -72,6 +73,8 @@ jobs:
           cp "${firmware}" firmware.bin
           cp "${bootloader}" bootloader.bin
           cp "${partitions}" partitions.bin
+          test -s .pio/build/x4c_release/firmware.bin
+          cp .pio/build/x4c_release/firmware.bin firmware-x4-classic.bin
 
       - name: Verify release artifacts
         env:
@@ -81,9 +84,11 @@ jobs:
           test -s firmware.bin
           test -s bootloader.bin
           test -s partitions.bin
+          test -s firmware-x4-classic.bin
           grep -aFq "Yomuka" firmware.bin
           grep -aFq "${RELEASE_VERSION}" firmware.bin
-          sha256sum firmware.bin bootloader.bin partitions.bin | tee SHA256SUMS.txt
+          grep -aFq "${RELEASE_VERSION}" firmware-x4-classic.bin
+          sha256sum firmware.bin bootloader.bin partitions.bin firmware-x4-classic.bin | tee SHA256SUMS.txt
 
           ram_line="$(grep -E "RAM:\s" -m1 pio.log || true)"
           flash_line="$(grep -E "Flash:\s" -m1 pio.log || true)"
@@ -92,6 +97,7 @@ jobs:
             if [ -n "${ram_line}" ]; then echo "- ${ram_line}"; fi
             if [ -n "${flash_line}" ]; then echo "- ${flash_line}"; fi
             echo "- firmware.bin: $(stat --printf='%s' firmware.bin) bytes"
+            echo "- firmware-x4-classic.bin: $(stat --printf='%s' firmware-x4-classic.bin) bytes"
             echo '```text'
             cat SHA256SUMS.txt
             echo '```'
@@ -105,6 +111,7 @@ jobs:
             bootloader.bin
             partitions.bin
             firmware.bin
+            firmware-x4-classic.bin
             SHA256SUMS.txt
 
       - name: Create Release
@@ -113,6 +120,7 @@ jobs:
           name: CrossPoint Yomuka ${{ steps.release.outputs.version }}
           files: |
             firmware.bin
+            firmware-x4-classic.bin
             bootloader.bin
             partitions.bin
             SHA256SUMS.txt
@@ -127,6 +135,7 @@ jobs:
             | ファイル | 用途 |
             |---------|------|
             | `firmware.bin` | SDカード更新および通常のファームウェア書き込み |
+            | `firmware-x4-classic.bin` | X4 Classic専用。初回導入では上流Web FlasherのCustom .binで使用 |
             | `bootloader.bin` | 初回書き込み・復旧用 |
             | `partitions.bin` | 初回書き込み・復旧用 |
             | `SHA256SUMS.txt` | ダウンロードしたファイルの検証用 |

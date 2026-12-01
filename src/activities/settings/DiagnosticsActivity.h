@@ -9,6 +9,9 @@
 #include <vector>
 
 #include "activities/Activity.h"
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+#include "util/Cw2017Diagnostics.h"
+#endif
 
 class DiagnosticsActivity final : public Activity {
  public:
@@ -44,6 +47,9 @@ class DiagnosticsActivity final : public Activity {
   uint32_t cacheScanDurationMs = 0;
   bool storageUsageCollected = false;
   HalPowerManager::GaugeDiagnostics gaugeDiagnostics;
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  Cw2017Diagnostics::Snapshot cw2017Diagnostics;
+#endif
   uint64_t sdTotalBytes = 0;
   uint64_t sdUsedBytes = 0;
   uint64_t readingCacheBytes = 0;

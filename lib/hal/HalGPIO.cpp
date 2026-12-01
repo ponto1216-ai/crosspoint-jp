@@ -8,6 +8,10 @@
 #include <XteinkDetect.h>
 #include <esp_sleep.h>
 
+#if FREEINK_DEVICE_X4CLASSIC
+#include "HalStorage.h"
+#endif
+
 // Global HalGPIO instance
 HalGPIO gpio;
 
@@ -281,17 +285,32 @@ bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
 
 bool HalGPIO::rawInputActive() {
   if (inputMgr.isPowerButtonPhysicallyPressed()) return true;
+#if FREEINK_DEVICE_X4CLASSIC
+  // Discrete active-low keys; preserve InputManager's next debounced edge.
+  const auto& input = BoardConfig::ACTIVE.input;
+  const int8_t pins[] = {input.back, input.confirm, input.left, input.right, input.up, input.down};
+  for (const int8_t pin : pins) {
+    if (pin >= 0 && digitalRead(pin) == LOW) return true;
+  }
+  return false;
+#else
   InputManager::ButtonAdcSample g1{}, g2{};
   inputMgr.readButtonAdc(g1, g2);
   // Xteink button ladders idle near 4095; every button band is below 3900.
   // SDK reports -1 for profiles without these ladders.
   constexpr int kIdleRailMin = 4000;
   return (g1.raw >= 0 && g1.raw < kIdleRailMin) || (g2.raw >= 0 && g2.raw < kIdleRailMin);
+#endif
 }
 
 unsigned long HalGPIO::getHeldTime() const { return inputMgr.getHeldTime(); }
 
 void HalGPIO::startDeepSleep(bool cutPowerRails) {
+#if FREEINK_DEVICE_X4CLASSIC
+  // Rejected short wake occurs after SD mount in setup(), before the normal
+  // sleep path. Stop SDMMC and release its pins on this path as well.
+  Storage.shutdown();
+#endif
   // The profile owns the button polarity and MCU-specific wake primitive.
   if (cutPowerRails) {
     freeink::PowerManager::powerDownRailsForSleep();
@@ -360,6 +379,18 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
   const auto wakeupCause = esp_sleep_get_wakeup_cause();
   const auto resetReason = esp_reset_reason();
 
+#if FREEINK_DEVICE_X4CLASSIC
+  // The SDK arms S3 EXT1 on the power key. Classic has no USB detection.
+  if (wakeupCause == ESP_SLEEP_WAKEUP_EXT1 && resetReason == ESP_RST_DEEPSLEEP) {
+    const int8_t pin = BoardConfig::ACTIVE.input.power;
+    if (pin >= 0 && (esp_sleep_get_ext1_wakeup_status() & (1ULL << pin))) {
+      return WakeupReason::PowerButton;
+    }
+  }
+  // Cold USB and battery boots cannot be distinguished: do not require a
+  // held power key without evidence that it caused the boot.
+  return WakeupReason::Other;
+#else
   const bool usbConnected = isUsbConnected();
 
   if ((wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_POWERON && !usbConnected) ||
@@ -373,4 +404,5 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
     return WakeupReason::AfterUSBPower;
   }
   return WakeupReason::Other;
+#endif
 }

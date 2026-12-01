@@ -89,6 +89,11 @@ jobs:
           }
           MANIFEST
             echo "Stable manifest generated: ${STABLE_TAG}"
+
+            # Do not generate a Classic ESP Web Tools manifest. On a new
+            # install, that tool can erase the entire flash, including the
+            # factory NVS needed for Classic display-controller detection.
+            # Classic initial install needs a partition-aware app-only flow.
           else
             echo "No stable release found, skipping stable manifest"
             rmdir _site/stable 2>/dev/null || true

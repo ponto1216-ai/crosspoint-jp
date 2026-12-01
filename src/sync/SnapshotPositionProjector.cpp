@@ -13,6 +13,7 @@
 #include <ctime>
 
 #include "CrossPointSettings.h"
+#include "ImportStackDiagnostics.h"
 #include "ReadingStatusHelper.h"
 #include "SdCardFontGlobals.h"
 #include "activities/RenderLock.h"
@@ -22,6 +23,7 @@
 namespace yomuka::sync {
 bool SnapshotPositionProjector::project(const Progress& source, const BookReaderSettings::Override* incoming,
                                         Progress& output, void* context) {
+  logImportStack("project-start");
   auto& self = *static_cast<SnapshotPositionProjector*>(context);
   const auto savedSettings = BookReaderSettings::captureAll(SETTINGS);
   const auto savedOrientation = self.renderer.getOrientation();
@@ -98,6 +100,7 @@ bool SnapshotPositionProjector::project(const Progress& source, const BookReader
                                            compression, ds.extraParagraphSpacing, ds.paragraphAlignment, width, height,
                                            ds.hyphenationEnabled, ds.firstLineIndent, SETTINGS.embeddedStyle,
                                            SETTINGS.imageRendering, vertical, ds.charSpacing, ds.tateChuYokoMaxDigits);
+      logImportStack(ready ? "section-cache-hit" : "section-build-start");
       if (!ready) {
         const int headings[6] = {
             SETTINGS.getHeadingFontId(1, vertical), SETTINGS.getHeadingFontId(2, vertical), 0, 0, 0, 0};
@@ -110,6 +113,7 @@ bool SnapshotPositionProjector::project(const Progress& source, const BookReader
                                           ds.charSpacing, ds.tateChuYokoMaxDigits, nullptr, headings,
                                           SETTINGS.getTableFontId(vertical), body, nullptr, nullptr, self.cancel, true);
       }
+      logImportStack(ready ? "section-ready" : "section-failed");
       layout = {ready, section.pageCount};
     }
     ProjectedProgress projected;

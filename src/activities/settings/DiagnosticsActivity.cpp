@@ -20,6 +20,7 @@
 #include "fontIds.h"
 #if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
 #include "util/X4cDiagnostics.h"
+#include "util/X4cWakeTrace.h"
 #endif
 
 namespace {
@@ -218,6 +219,9 @@ void DiagnosticsActivity::collectSnapshot(const bool includeStorageUsage) {
   {
     RenderLock lock;
     gaugeDiagnostics = powerManager.readGaugeDiagnostics();
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+    cw2017Diagnostics = Cw2017Diagnostics::read();
+#endif
   }
   sdReady = Storage.ready();
   freeHeap = ESP.getFreeHeap();
@@ -294,7 +298,11 @@ bool DiagnosticsActivity::saveReport() {
   file.printf("input_style=%s\n", inputStyleName());
   file.printf("sd_transport=%s\n", sdTransportName());
   file.printf("rtc_available=%s\n", halRTC.isAvailable() ? "true" : "false");
+#if FREEINK_DEVICE_X4CLASSIC
+  Cw2017Diagnostics::write(file, cw2017Diagnostics);
+#else
   file.printf("battery_gauge_available=%s\n", gaugeDiagnostics.supported ? "true" : "false");
+#endif
   if (gaugeDiagnostics.supported) {
     const auto& g = gaugeDiagnostics;
     file.printf("battery_gauge_valid=0x%02X\n", g.valid);
@@ -326,6 +334,31 @@ bool DiagnosticsActivity::saveReport() {
   }
   const auto& abortedSleep = powerManager.getAbortedSleepInfo();
   file.printf("previous_deep_sleep_aborted=%s\n", abortedSleep.aborted ? "true" : "false");
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  const auto& wake = X4cWakeTrace::record;
+  file.printf("x4c_wake_trace_boots=%lu\n", static_cast<unsigned long>(wake.boots));
+  file.printf("x4c_wake_trace_reset=%d\n", wake.resetReason);
+  file.printf("x4c_wake_trace_cause=%d\n", wake.wakeCause);
+  file.printf("x4c_wake_trace_ext1=0x%llX\n", static_cast<unsigned long long>(wake.ext1Status));
+  file.printf("x4c_wake_trace_power_level=%d\n", wake.powerPinLevel);
+  file.printf("x4c_wake_trace_short_setting=%d\n", wake.shortPressSetting);
+  file.printf("x4c_wake_trace_classified=%d\n", wake.classifiedWake);
+  const auto writeRtc = [&file](const char* name, bool ok, const struct tm& value) {
+    file.printf("%s_ok=%s\n", name, ok ? "true" : "false");
+    if (ok)
+      file.printf("%s_utc=%04d-%02d-%02dT%02d:%02d:%02dZ\n", name, value.tm_year + 1900, value.tm_mon + 1,
+                  value.tm_mday, value.tm_hour, value.tm_min, value.tm_sec);
+  };
+  file.printf("x4c_sleep_rtc_enabled=%d\n", wake.sleepRtcEnabled);
+  writeRtc("x4c_sleep_rtc", wake.sleepRtcOk, wake.sleepRtc);
+  file.printf("x4c_sleep_system_epoch=%lld\n", static_cast<long long>(wake.sleepSystem));
+  writeRtc("x4c_boot_rtc", wake.bootRtcOk, wake.bootRtc);
+  file.printf("x4c_restore_source=%d\n", wake.restoreSource);
+  file.printf("x4c_restored_system_epoch=%lld\n", static_cast<long long>(wake.restoredSystem));
+  struct tm currentRtc{};
+  writeRtc("x4c_report_rtc", halRTC.readTime(currentRtc), currentRtc);
+  file.printf("x4c_report_system_epoch=%lld\n", static_cast<long long>(time(nullptr)));
+#endif
   if (abortedSleep.aborted) {
     file.printf("previous_deep_sleep_abort_cause=%d\n", abortedSleep.wakeupCause);
     file.printf("previous_deep_sleep_abort_wake_pin=%d\n", abortedSleep.wakePinLevel);

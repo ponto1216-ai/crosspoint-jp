@@ -1,5 +1,7 @@
 # X4 Classic（X4 V2）Experimental確認手順
 
+> このページはv0.8.5以前のExperimental段階の記録です。v0.8.6以降の案内は[X4 ClassicでYomukaを使う](x4-classic-ja.md)を参照してください。
+
 X4 Classic（X4 V2）は、ESP32-S3、800×480パネル、PSRAM、SDMMCを備えたX4世代の端末です。Yomukaでは`x4c`ビルドをExperimentalとして用意しています。この段階では正式対応ではありません。
 
 ## 現在の対象範囲
@@ -47,7 +49,9 @@ X4CのIMUはSDK profileにありますが、Yomukaの傾き診断・ページ送
 
 ## 未確認項目
 
-実機がないため、次は未確認です。
+2026-11-26、実機を入手済み。Yomuka v0.8.6に向けた調査・実装・確認順序は
+[v0.8.6対応記録](development/v0.8.6-x4-classic-ja.md)を参照してください。
+実機結果がまだ記録されていないため、次は未確認です。
 
 - パネルの向きと表示領域
 - USB接続の検出とUSB転送

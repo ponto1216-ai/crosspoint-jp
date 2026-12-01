@@ -21,9 +21,13 @@
 #include <XteinkDetect.h>
 #include <builtinFonts/all.h>
 #include <esp_task_wdt.h>
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+#include <esp_sntp.h>
+#endif
 #include <sys/time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -49,10 +53,27 @@
 #include "util/ButtonNavigator.h"
 #include "util/HeapTrace.h"
 #include "util/ScreenshotUtil.h"
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+#include "util/X4cWakeTrace.h"
+#endif
+
+// Snapshot import builds EPUB sections synchronously on loopTask.
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#endif
 
 // デバッグ: 起動時にどの時刻復元ブランチが使われたかを記録
 // 0=未設定, 1=DS3231, 3=ESP-IDF, 5=なし
 uint8_t g_timeRestoreSource = 0;
+
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+// SNTP may complete after the Wi-Fi screen's short wait has expired. Defer
+// I2C access to loopTask; the SNTP callback only publishes the new UTC epoch.
+static std::atomic<int64_t> pendingRtcSyncEpoch{0};
+static void onSntpTimeSynced(struct timeval* tv) {
+  if (tv != nullptr) pendingRtcSyncEpoch.store(tv->tv_sec);
+}
+#endif
 
 MappedInputManager mappedInputManager(gpio);
 GfxRenderer renderer(display);
@@ -247,6 +268,9 @@ void enterDeepSleep() {
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
   APP_STATE.saveToFile();
   appendPowerLog("SLEEP");
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  X4cWakeTrace::captureSleep(SETTINGS.rtcEnabled);
+#endif
 
   activityManager.goToSleep();
 
@@ -349,6 +373,13 @@ static void resetSpiPins() {
 }
 
 void setup() {
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  // The fixed Classic profile does not pass through selectDevice(), which
+  // normally asserts the board's power rail. Hold it before probing any
+  // peripherals so releasing the power key or unplugging USB cannot drop it.
+  X4cWakeTrace::captureEarly();
+  BoardConfig::holdPowerRails();
+#endif
   // タイムゾーン設定（JST = UTC+9）。ディープスリープ後のリブートでも
   // localtime_r()が日本時間を返すようにするため、起動直後に設定する。
   setenv("TZ", "JST-9", 1);
@@ -359,6 +390,10 @@ void setup() {
   gpio.begin();
   powerManager.begin();
   halRTC.begin();
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  esp_sntp_set_time_sync_notification_cb(onSntpTimeSynced);
+  X4cWakeTrace::captureBootRtc();
+#endif
   halTiltSensor.begin();
 
 #ifdef ENABLE_SERIAL_LOG
@@ -385,6 +420,9 @@ void setup() {
   // Do not gate the X4 chord on the reset classification: its power latch can
   // report Other despite a physical POWER-button start.
   const auto wakeupReason = gpio.getWakeupReason();
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  X4cWakeTrace::record.classifiedWake = static_cast<int>(wakeupReason);
+#endif
   const unsigned long settleStart = millis();
   while (millis() - settleStart < 500) {
     gpio.update();
@@ -498,6 +536,9 @@ void setup() {
   renderer.setDarkMode(SETTINGS.colorMode == CrossPointSettings::COLOR_MODE::DARK_MODE);
   renderer.setInvertImagesInDarkMode(SETTINGS.invertImages);
 
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  X4cWakeTrace::record.shortPressSetting = static_cast<int>(SETTINGS.shortPwrBtn);
+#endif
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
       LOG_DBG("MAIN", "Verifying power button press duration");
@@ -568,6 +609,9 @@ void setup() {
     }
   }
 
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  X4cWakeTrace::captureRestoredTime(g_timeRestoreSource);
+#endif
   appendPowerLog("WAKE", wakeupReasonName(wakeupReason));
 
   RECENT_BOOKS.loadFromFile();
@@ -604,6 +648,18 @@ void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
+
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  const int64_t syncedEpoch = pendingRtcSyncEpoch.exchange(0);
+  if (syncedEpoch >= 1704067200 && halRTC.isAvailable()) {
+    const time_t utcEpoch = static_cast<time_t>(syncedEpoch);
+    struct tm utc;
+    if (gmtime_r(&utcEpoch, &utc) != nullptr) {
+      const bool written = halRTC.writeTime(utc);
+      LOG_INF("RTC", "SNTP RTC write %s: %lld", written ? "ok" : "failed", static_cast<long long>(syncedEpoch));
+    }
+  }
+#endif
 
   mappedInputManager.update();
   if (bootRecoveryMode) {

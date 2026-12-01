@@ -241,6 +241,20 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, bool useFullPowerOff) const 
 #endif
   }
 
+#if FREEINK_DEVICE_X4CLASSIC
+  if (!useFullPowerOff) {
+    // Upstream CrossPoint #3215: GPIO isolation in deep sleep drops an
+    // unheld power latch. Classic also uses GPIO1 as its master rail.
+    for (const int8_t pin : {BoardConfig::ACTIVE.power.latch0, BoardConfig::ACTIVE.power.latch1}) {
+      if (pin < 0 || BoardConfig::latchConflictsWithBus(pin)) continue;
+      const auto latch = static_cast<gpio_num_t>(pin);
+      gpio_hold_dis(latch);
+      pinMode(pin, OUTPUT);
+      digitalWrite(pin, HIGH);
+      gpio_hold_en(latch);
+    }
+  }
+#endif
   // The SDK uses the active BoardConfig profile for both the power button and
   // its wakeup API.  In particular, GPIO13 is a C3 X4 battery latch but an
   // X4C display signal, so it must never be hard-coded in an S3 build.

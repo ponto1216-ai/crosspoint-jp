@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "CrossPointSettings.h"
+#include "ImportStackDiagnostics.h"
 #include "ReadingStatusHelper.h"
 #include "SdCardFontGlobals.h"
 #include "SnapshotBookProbe.h"
@@ -21,6 +22,7 @@ bool fontAvailable(const char* family, const char* sdName, void*) {
 }  // namespace
 ImportOutcome importReceivedSnapshot(const ReceivedBook& received, GfxRenderer& renderer,
                                      const std::function<bool()>& cancel) {
+  logImportStack("import-start");
   RenderLock render;
   HalPowerManager::Lock power;
   bool cancelled = false;
@@ -53,12 +55,14 @@ ImportOutcome importReceivedSnapshot(const ReceivedBook& received, GfxRenderer& 
   std::vector<PreparedFile> files;
   auto preparation = prepareSnapshotImport(book, snapshot, units, READING_HISTORY, SnapshotPositionProjector::project,
                                            &projector, files);
+  logImportStack("prepare-done");
   if (stop()) return {ImportResult::Cancelled};
   if (preparation != ExchangeError::None)
     return {ImportResult::Failed, preparation == ExchangeError::Layout ? ImportError::Layout : ImportError::StorageIo};
   if (!BookDataPath::ensureDirectory(book.id)) return {ImportResult::Failed, ImportError::StorageIo};
   // From here a book transaction finishes without cancellation. Never expose a partial import.
   const auto result = applyPreparedFiles(files);
+  logImportStack("apply-done");
   if (result == TransactionResult::RecoveryRequired) return {ImportResult::RestartRequired, ImportError::Recovery};
   if (result != TransactionResult::Committed && result != TransactionResult::CleanupPending)
     return {ImportResult::Failed, ImportError::StorageIo};

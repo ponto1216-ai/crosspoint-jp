@@ -53,6 +53,9 @@ class ActivityManager {
   // Set by requestUpdateAndWait(); read and cleared by the render task after render completes.
   // Note: only one waiting task is supported at a time
   TaskHandle_t waitingTaskHandle = nullptr;
+  // S3 is dual-core: both tasks must use the same initialized spinlock.
+  // A null mux only worked on the C3's single-core critical-section path.
+  portMUX_TYPE waitingTaskMux = portMUX_INITIALIZER_UNLOCKED;
 
   // Mutex to protect rendering operations from race conditions
   // Must only be used via RenderLock

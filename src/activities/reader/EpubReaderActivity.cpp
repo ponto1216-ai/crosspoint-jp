@@ -682,11 +682,17 @@ void EpubReaderActivity::loop() {
   }
 
   const auto orientation = renderer.getOrientation();
-  // MappedInputManager rotates the side controls with the device. Keep that
-  // physical direction in landscape; only the CCW front controls need a
-  // reading-direction correction.
-  const bool reverseFrontButtons = verticalMode && orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-  auto [prevTriggered, nextTriggered, fromTilt] = ReaderUtils::detectPageTurn(mappedInput, reverseFrontButtons);
+  // OrientationHelper maps physical left-side-up to renderer CW (right-side-up
+  // to CCW). Normalize the Classic left-side-up page pair for vertical RTL so
+  // the menu's Next controls also advance the book; retain horizontal behavior.
+  const bool classicLeftSideUp =
+      gpio.deviceIsX4Classic() && orientation == GfxRenderer::Orientation::LandscapeClockwise;
+  const bool reverseFrontButtons =
+      verticalMode && (orientation == GfxRenderer::Orientation::LandscapeCounterClockwise || classicLeftSideUp);
+  const bool reverseSideButtons =
+      classicLeftSideUp && !verticalMode;
+  auto [prevTriggered, nextTriggered, fromTilt] =
+      ReaderUtils::detectPageTurn(mappedInput, reverseFrontButtons, reverseSideButtons);
   (void)fromTilt;
   if (!prevTriggered && !nextTriggered) {
 #if defined(IDLE_IMAGE_PREFETCH_TEST)
@@ -2100,6 +2106,9 @@ void EpubReaderActivity::renderRubyAdjustOverlay() const {
   } else {
     renderer.fillRect(0, footerY, screenWidth, footerHeight, false);
     renderer.fillRect(screenWidth - metrics.sideButtonHintsWidth, 0, metrics.sideButtonHintsWidth, screenHeight, false);
+    if (gpio.deviceIsX4Classic()) {
+      renderer.fillRect(0, 0, metrics.sideButtonHintsWidth, screenHeight, false);
+    }
   }
   renderer.fillRect(valueBandX, adjustedValueY - 5, valueBandWidth, valueBandHeight, false);
 
@@ -2110,9 +2119,10 @@ void EpubReaderActivity::renderRubyAdjustOverlay() const {
   renderer.drawText(UI_10_FONT_ID, valueBandX + (valueBandWidth - valueWidth) / 2, adjustedValueY, value);
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_DONE), tr(STR_RUBY_X_MINUS), tr(STR_RUBY_X_PLUS));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  // With the right side up, the fixed physical side buttons appear in the
-  // opposite screen order. Keep the hint order aligned with their actual Y action.
-  const bool swapRubyYHints = orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+  // Classic's hints follow logical Up/Down, exactly like the Y decrement/increment
+  // handlers. Do not apply the legacy X4 CCW label exchange to this split layout.
+  const bool swapRubyYHints = !gpio.deviceIsX4Classic() &&
+                              orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
   GUI.drawSideButtonHints(renderer, swapRubyYHints ? tr(STR_RUBY_Y_PLUS) : tr(STR_RUBY_Y_MINUS),
                           swapRubyYHints ? tr(STR_RUBY_Y_MINUS) : tr(STR_RUBY_Y_PLUS));
 }

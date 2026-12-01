@@ -6,6 +6,7 @@
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <mbedtls/sha256.h>
+#include <sdkconfig.h>
 #include <spi_flash_mmap.h>
 
 #include <algorithm>
@@ -40,6 +41,8 @@ const char* resultName(Result r) {
       return "TOO_LARGE";
     case Result::BAD_MAGIC:
       return "BAD_MAGIC";
+    case Result::WRONG_CHIP:
+      return "WRONG_CHIP";
     case Result::BAD_SEGMENTS:
       return "BAD_SEGMENTS";
     case Result::BAD_CHECKSUM:
@@ -116,6 +119,14 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
     LOG_ERR("FLASH", "validate: bad magic 0x%02X", header[0]);
     file.close();
     return Result::BAD_MAGIC;
+  }
+  // Reject another MCU before erasing the inactive slot. ESP image chip_id
+  // is little-endian at offset 12: C3 (X3/X4) and S3 (Classic) differ.
+  const uint16_t chipId = static_cast<uint16_t>(header[12]) | (static_cast<uint16_t>(header[13]) << 8);
+  if (chipId != CONFIG_IDF_FIRMWARE_CHIP_ID) {
+    LOG_ERR("FLASH", "validate: wrong chip %u (expected %u)", chipId, CONFIG_IDF_FIRMWARE_CHIP_ID);
+    file.close();
+    return Result::WRONG_CHIP;
   }
   const uint8_t segCount = header[1];
   const bool hashAppended = header[23] != 0;

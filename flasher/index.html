@@ -26,6 +26,10 @@
       padding: 1rem;
       margin-bottom: 1.5rem;
     }
+    .device-select { margin-bottom: 1.5rem; }
+    .device-select label { display: block; font-weight: 600; margin-bottom: 0.5rem; }
+    .device-select select { width: 100%; padding: 0.65rem; font: inherit; }
+    .device-note { color: #555; font-size: 0.85rem; margin-top: 0.5rem; }
     .channel-select h2 { font-size: 1rem; margin-bottom: 0.75rem; }
     .channel-option {
       display: flex;
@@ -82,6 +86,15 @@
     Chrome 89以降 または Edge 89以降をご利用ください。
   </div>
 
+  <div class="device-select">
+    <label for="device">端末を選択</label>
+    <select id="device">
+      <option value="x3-x4">Xteink X3 / 旧X4（共通）</option>
+      <option value="x4-classic">Xteink X4 Classic（X4 V2）</option>
+    </select>
+    <p class="device-note">X4 Classicは旧X4とは別のファームウェアです。端末名を確認してください。</p>
+  </div>
+
   <div class="channel-select">
     <h2>ファームウェアの選択</h2>
     <div class="channel-option">
@@ -100,8 +113,8 @@
   </div>
 
   <div class="install-section">
-    <esp-web-install-button id="install-btn" manifest="./manifest_dev.json">
-      <button slot="activate">インストール</button>
+    <esp-web-install-button id="install-btn">
+      <button id="install-activate" slot="activate" disabled>インストール</button>
       <span slot="unsupported">
         お使いのブラウザは対応していません。Chrome または Edge をご利用ください。
       </span>
@@ -109,13 +122,18 @@
         HTTPS接続が必要です。
       </span>
     </esp-web-install-button>
+    <p class="version-info" id="install-status">配布ファイルを確認しています…</p>
+    <p class="version-info" id="classic-guide" hidden>
+      X4 Classicの初回導入は、<a href="https://github.com/ponto1216-ai/crosspoint-jp/blob/main/docs/x4-classic-ja.md">機種専用の手順</a>に従ってください。
+    </p>
   </div>
 
   <div class="instructions">
     <h2>使い方</h2>
     <ol>
+      <li>端末を選択し、機種名とファームウェアの版を確認</li>
       <li>XteinkデバイスをUSB-Cケーブルでパソコンに接続</li>
-      <li>上のファームウェアを選択し「インストール」をクリック</li>
+      <li>「インストール」をクリック</li>
       <li>シリアルポートの選択ダイアログでデバイスを選択</li>
       <li>書き込みが完了するまで待機（約2分）</li>
     </ol>
@@ -125,7 +143,8 @@
     <h2>注意事項</h2>
     <ul>
       <li>対応ブラウザ: Chrome 89+, Edge 89+（Safari, Firefoxは非対応）</li>
-      <li>初回書き込み時は既存のデータが消去されます</li>
+      <li>初回書き込みではデータが消去される場合があります。事前にSDカードと必要な設定をバックアップしてください</li>
+      <li>端末と違う機種のファームウェアを選ばないでください</li>
       <li>書き込み中はケーブルを抜かないでください</li>
       <li>書き込み後、デバイスは自動的に再起動します</li>
     </ul>
@@ -137,42 +156,57 @@
       document.getElementById('no-serial').style.display = 'block';
     }
 
-    // チャンネル切り替え
+    // 機種とチャンネルごとに独立したマニフェストを使う。
     const installBtn = document.getElementById('install-btn');
-    document.querySelectorAll('input[name="channel"]').forEach(function(radio) {
-      radio.addEventListener('change', function(e) {
-        installBtn.manifest = e.target.value === 'stable'
-          ? './manifest_stable.json'
-          : './manifest_dev.json';
-      });
-    });
+    const activate = document.getElementById('install-activate');
+    const device = document.getElementById('device');
+    const dev = document.getElementById('ch-dev');
+    const stable = document.getElementById('ch-stable');
+    const status = document.getElementById('install-status');
+    let selectionId = 0;
+    const manifestUrls = {
+      'x3-x4': { dev: './manifest_dev.json', stable: './manifest_stable.json' },
+      'x4-classic': {}
+    };
 
-    // マニフェストからバージョン情報を取得して表示
-    function disableStable() {
-      document.getElementById('ch-stable').disabled = true;
-      document.getElementById('version-stable').textContent = '（まだリリースされていません）';
-      document.querySelector('label[for="ch-stable"]').parentElement.classList.add('disabled');
+    async function refreshSelection() {
+      const current = ++selectionId;
+      const classic = device.value === 'x4-classic';
+      document.getElementById('classic-guide').hidden = !classic;
+      dev.disabled = classic;
+      if (classic) stable.checked = true;
+      const channel = stable.checked ? 'stable' : 'dev';
+      const manifestUrl = manifestUrls[device.value][channel];
+      activate.disabled = true;
+      installBtn.removeAttribute('manifest');
+      status.textContent = '配布ファイルを確認しています…';
+      document.getElementById('version-dev').textContent = classic ? 'X4 Classicの開発版は提供していません。' : '';
+      document.getElementById('version-stable').textContent = '';
+      if (classic) {
+        status.textContent = 'X4 Classicは機種専用のWeb導入手順を使用してください。このページからは書き込めません。';
+        return;
+      }
+      try {
+        const response = await fetch(manifestUrl, { cache: 'no-store' });
+        if (!response.ok) throw new Error('manifest unavailable');
+        const data = await response.json();
+        if (current !== selectionId) return;
+        if (!data.version || !Array.isArray(data.builds) || data.builds.length !== 1) throw new Error('invalid manifest');
+        const expectedChip = classic ? 'ESP32-S3' : 'ESP32-C3';
+        if (data.builds[0].chipFamily !== expectedChip) throw new Error('wrong device manifest');
+        installBtn.manifest = manifestUrl;
+        activate.disabled = !('serial' in navigator);
+        document.getElementById(channel === 'stable' ? 'version-stable' : 'version-dev').textContent = 'バージョン: ' + data.version;
+        status.textContent = classic ? 'X4 Classic専用の安定版を選択中' : 'X3 / 旧X4共通版を選択中';
+      } catch (error) {
+        if (current !== selectionId) return;
+        status.textContent = 'この機種・版はまだ配布されていません。';
+      }
     }
-
-    function loadVersionInfo(manifestUrl, elementId) {
-      fetch(manifestUrl)
-        .then(function(r) { return r.ok ? r.json() : null; })
-        .then(function(data) {
-          if (data && data.version) {
-            document.getElementById(elementId).textContent = 'バージョン: ' + data.version;
-          } else if (elementId === 'version-stable') {
-            disableStable();
-          }
-        })
-        .catch(function() {
-          if (elementId === 'version-stable') {
-            disableStable();
-          }
-        });
-    }
-
-    loadVersionInfo('./manifest_dev.json', 'version-dev');
-    loadVersionInfo('./manifest_stable.json', 'version-stable');
+    device.addEventListener('change', refreshSelection);
+    dev.addEventListener('change', refreshSelection);
+    stable.addEventListener('change', refreshSelection);
+    refreshSelection();
   </script>
 </body>
 </html>

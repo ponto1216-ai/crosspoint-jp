@@ -64,6 +64,8 @@ class HalGPIO {
   inline bool deviceIsX3() const { return _deviceType == DeviceType::X3; }
   inline bool deviceIsX4() const { return _deviceType == DeviceType::X4; }
   inline bool deviceIsX4Classic() const { return _deviceType == DeviceType::X4Classic; }
+  // Visual layout only; keep hardware identity and input mappings independent.
+  inline bool usesSplitSideButtonHints() const { return deviceIsX3() || deviceIsX4Classic(); }
 
   // Start button GPIO and setup SPI for screen and SD card
   void begin();

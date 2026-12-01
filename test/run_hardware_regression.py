@@ -23,8 +23,8 @@ def main():
     if os.name != 'posix' or not env_tool or not shutil.which('c++') or not shutil.which('cc'):
         parser.error('Run in Linux/WSL with Python 3 and C/C++ compilers (cc, c++) installed.')
     cases = [(name, ROOT / ('test/run_' + name + '_test.py'), []) for name in (
-        'battery_diagnostics', 'freeink_stage1', 'x4c_foundation',
-        'render_scheduling', 'web_exit', 'vertical_glyph_load')]
+        'battery_diagnostics', 'freeink_stage1', 'x4c_foundation', 'x4c_input', 'firmware_target',
+        'x4c_power_boot', 'cw2017_diagnostics', 'render_scheduling', 'render_waiter', 'web_exit', 'vertical_glyph_load')]
     # These older runners expect a zig-style driver followed by cc/c++.
     # env dispatches those standard compiler commands without a local wrapper.
     cases += [(name, ROOT / ('test/run_' + name + '_test.py'), ['--compiler', env_tool]) for name in (

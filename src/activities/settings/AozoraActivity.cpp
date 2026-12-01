@@ -1309,7 +1309,7 @@ void AozoraActivity::render(RenderLock&&) {
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
       // X3's horizontal side-button hint overlaps a dense author list. The
       // controls stay active there, but only X4 shows the side labels.
-      if (!gpio.deviceIsX3()) {
+      if (!gpio.usesSplitSideButtonHints()) {
         GUI.drawSideButtonHints(renderer, tr(STR_PREVIOUS), tr(STR_NEXT));
       }
     }

@@ -10,11 +10,13 @@ stubs=r'''
 #include <cstdint>
 #define LOG_INF(...) ((void)0)
 #define LOW 0
-uint32_t now=0; bool power=false, down=false;
+uint32_t now=0; bool power=false, down=false; int adcReads=0;
 uint32_t millis(){return now;}
-int digitalRead(int){return power?0:1;}
-int analogRead(int){return down?0:4095;}
+int digitalRead(int pin){return (pin==3 ? power : pin==7 ? down : false) ? 0 : 1;}
+int analogRead(int){++adcReads; return down?0:4095;}
 struct InputManager {static constexpr int POWER_BUTTON_PIN=3, BUTTON_ADC_PIN_2=2;};
+struct BoardConfig {struct Input {int down;}; struct Profile {Input input;}; static Profile ACTIVE;};
+inline BoardConfig::Profile BoardConfig::ACTIVE{{7}};
 struct GfxRenderer {};
 struct GPIO {void update(){}} gpio;
 struct MappedInputManager {enum class Button{Back}; bool back=false; bool isPressed(Button)const{return back;}};
@@ -41,10 +43,16 @@ power=down=false; assert(!d.shouldCancel(r)); i.back=false; assert(!d.shouldCanc
 // Timer must work across millis wraparound.
 i.back=true; now=0xfffffe00u; assert(!d.shouldCancel(r)); now+=1000; assert(d.shouldCancel(r));
 i.back=false; assert(CacheGenerationControls::consumeCancellationRelease(i));
+#if FREEINK_DEVICE_X4CLASSIC
+assert(adcReads==0);
+#else
+assert(adcReads>0);
+#endif
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
- f=Path(tmp)/'controls.cpp'; exe=Path(tmp)/'controls.exe'; f.write_text(stubs+source+cases)
- subprocess.run([a.compiler,'c++','-std=c++17',str(f),'-o',str(exe)],check=True)
- subprocess.run([str(exe)],check=True)
-print('PASS: initial held key, short press, long hold, latch, release consumption, screenshot chord and timer wrap')
+ for classic in (False, True):
+  f=Path(tmp)/'controls.cpp'; exe=Path(tmp)/'controls.exe'; f.write_text(stubs+source+cases)
+  subprocess.run([a.compiler,'-std=c++17',f'-DFREEINK_DEVICE_X4CLASSIC={int(classic)}',str(f),'-o',str(exe)],check=True)
+  subprocess.run([str(exe)],check=True)
+print('PASS: C3 ADC and Classic digital screenshot chords, cancellation and timer wrap')

@@ -73,6 +73,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential
       - name: Run hardware and reader host regressions
         run: python test/run_hardware_regression.py
+      - name: Verify Web Flasher device selection
+        run: node test/flasher_device_selection_test.js
       - name: Upload host regression logs
         if: always()
         uses: actions/upload-artifact@v6
@@ -86,7 +88,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        environment: [default, gh_release, x4c]
+        environment: [default, gh_release, x4c_release]
     steps:
       - uses: actions/checkout@v6
         with:

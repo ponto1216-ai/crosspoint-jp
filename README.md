@@ -2,7 +2,7 @@
 
 > 使い方は[ユーザーマニュアル](docs/manual-ja.md)、導入は[はじめて使う](docs/getting-started-ja.md)を参照してください。
 
-CrossPoint Yomuka は、Xteink X3 / X4 向けの日本語読書に重点を置くオープンソースファームウェアです。本家 CrossPoint Reader と CrossPoint JP を基にした、非公式のコミュニティフォークです。
+CrossPoint Yomuka は、Xteink X3 / X4 / X4 Classic 向けの日本語読書に重点を置くオープンソースファームウェアです。本家 CrossPoint Reader と CrossPoint JP を基にした、非公式のコミュニティフォークです。
 
 日本語EPUBの縦書き、ルビ、縦中横、SDカードの日本語フォント、青空文庫、EPUB/TXT/XTCの読書を扱いやすくすることを目指しています。
 
@@ -15,11 +15,11 @@ CrossPoint Yomuka は、Xteink X3 / X4 向けの日本語読書に重点を置�
 |---|---|
 | Xteink X3 | 対応。UC8253 / UC8279の表示コントローラを判別し、X3固有の入力・スリープ・表示を確認対象とします。 |
 | Xteink X4 | 対応。X3と同じファームウェアで動作します。 |
-| Xteink X4 Classic（X4 V2） | 未対応。安定版および既存X4用ファームウェアは使用しないでください。Experimental基盤はありますが、実機確認と配布版の対応は未完了です。 |
+| Xteink X4 Classic（X4 V2） | v0.8.6から対応。ESP32-S3専用ファームウェアを使用します。旧X4用binは使えません。確認済みの実機はUC8279（VER 0x68）の1個体です。 |
 
 端末の個体差、SDカード、書籍の構造により動作や表示は変わる場合があります。
 
-X4 Classic（X4 V2）については、現時点で導入や更新の手順を案内していません。状況と確認範囲は[X4 Classic Experimental確認手順](docs/x4-classic-experimental-ja.md)を参照してください。
+X4 Classic（X4 V2）の確認範囲と制限は[X4 Classicの案内](docs/x4-classic-ja.md)を参照してください。
 
 ## 対応フォーマットと制限
 

@@ -284,7 +284,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   // Reserve the ruby-adjust strips before the controls appear so horizontal
   // text keeps the same wrapping and position while adjustment is opened.
   if (layout.landscape) {
-    if (gpio.deviceIsX3()) {
+    if (gpio.usesSplitSideButtonHints()) {
       constexpr int sideHintGutter = 54;
       availableWidth -= sideHintGutter;
       if (!layout.frontHintsOnLeft) contentX += sideHintGutter;
@@ -304,7 +304,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
     // on the right. Keep the preview and its annotations out of those strips.
     const int sideHintGutter = metrics.sideButtonHintsWidth;
     availableWidth -= sideHintGutter;
-    if (gpio.deviceIsX3()) {
+    if (gpio.usesSplitSideButtonHints()) {
       contentX += sideHintGutter;
       availableWidth -= sideHintGutter;
     }

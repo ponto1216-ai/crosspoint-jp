@@ -30,7 +30,13 @@ class CacheGenerationControls {
     // immediately available to the cancellation path, while a just-pressed
     // POWER button may not have reached that state yet.
     const bool powerPressed = digitalRead(InputManager::POWER_BUTTON_PIN) == LOW;
+#if FREEINK_DEVICE_X4CLASSIC
+    // GPIO2 is Classic's front Right key. Reading it as ADC changes its pin
+    // mode, so navigation can appear held until a reboot reinitializes it.
+    const bool downPressed = digitalRead(BoardConfig::ACTIVE.input.down) == LOW;
+#else
     const bool downPressed = analogRead(InputManager::BUTTON_ADC_PIN_2) <= 1120;
+#endif
     const bool screenshotPressed = powerPressed && downPressed;
     if (screenshotPressed) {
       if (!screenshotHeld) {

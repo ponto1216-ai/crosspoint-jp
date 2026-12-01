@@ -59,11 +59,15 @@ void LineSpacingSelectionActivity::loop() {
   // screen. Keep the button labelled "+10" increasing the left-to-right bar.
   const bool reverseX4LandscapeStep =
       !gpio.deviceIsX3() && renderer.getOrientation() == GfxRenderer::Orientation::LandscapeCounterClockwise;
-  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::ValueIncrease}, [this, reverseX4LandscapeStep] {
-    adjustValue(reverseX4LandscapeStep ? -kLargeStep : kLargeStep);
+  // R13 hardware check: only Classic portrait needs its side actions reversed.
+  const bool reverseSideStep =
+      reverseX4LandscapeStep ||
+      (gpio.deviceIsX4Classic() && renderer.getOrientation() == GfxRenderer::Orientation::Portrait);
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::ValueIncrease}, [this, reverseSideStep] {
+    adjustValue(reverseSideStep ? -kLargeStep : kLargeStep);
   });
-  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::ValueDecrease}, [this, reverseX4LandscapeStep] {
-    adjustValue(reverseX4LandscapeStep ? kLargeStep : -kLargeStep);
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::ValueDecrease}, [this, reverseSideStep] {
+    adjustValue(reverseSideStep ? kLargeStep : -kLargeStep);
   });
 }
 
@@ -73,7 +77,7 @@ void LineSpacingSelectionActivity::render(RenderLock&&) {
   const auto metrics = UITheme::getInstance().getMetrics();
   auto layout = UiLayout::from(renderer);
   if (layout.landscape) {
-    if (gpio.deviceIsX3()) {
+    if (gpio.usesSplitSideButtonHints()) {
       constexpr int sideHintWidth = 54;
       layout.content.width -= sideHintWidth;
       if (!layout.frontHintsOnLeft) layout.content.x += sideHintWidth;
@@ -123,7 +127,11 @@ void LineSpacingSelectionActivity::render(RenderLock&&) {
   // X4's physical side-button pair appears in the opposite left-to-right
   // order in landscape. Match the labels to the orientation-specific action.
   const bool reverseX4LandscapeHints = !gpio.deviceIsX3() && layout.landscape;
-  GUI.drawSideButtonHints(renderer, reverseX4LandscapeHints ? "-10" : "+10", reverseX4LandscapeHints ? "+10" : "-10");
+  // R13 hardware check: invert the upside-down captions as well; preserve
+  // the verified portrait and landscape captions and all front-button hints.
+  const bool swapClassicHints = gpio.deviceIsX4Classic();
+  const bool reverseSideHints = reverseX4LandscapeHints != swapClassicHints;
+  GUI.drawSideButtonHints(renderer, reverseSideHints ? "-10" : "+10", reverseSideHints ? "+10" : "-10");
 
   renderer.displayBuffer();
 }

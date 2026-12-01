@@ -204,7 +204,7 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   const auto orientation = renderer.getOrientation();
   if (orientation == GfxRenderer::Orientation::LandscapeClockwise ||
       orientation == GfxRenderer::Orientation::LandscapeCounterClockwise) {
-    if (!gpio.deviceIsX3()) {
+    if (!gpio.usesSplitSideButtonHints()) {
       constexpr int landscapeButtonHeight = BaseMetrics::values.sideButtonHintsWidth;
       constexpr int landscapeButtonWidth = 80;
       const int groupWidth = landscapeButtonWidth * 2;
@@ -253,8 +253,8 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
     return;
   }
 
-  if (gpio.deviceIsX3()) {
-    // X3 layout: Up on left side, Down on right side, positioned higher
+  if (gpio.usesSplitSideButtonHints()) {
+    // X3 / X4 Classic layout: Up on left side, Down on right side, positioned higher
     const int x3ButtonY = orientation == GfxRenderer::Orientation::PortraitInverted ? 205 : 155;
 
     if (topBtn != nullptr && topBtn[0] != '\0') {

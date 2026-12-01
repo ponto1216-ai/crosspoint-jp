@@ -31,7 +31,9 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
 
   // Rotate the physical side-button pair so screen-up/left remains Previous
   // and screen-down/right remains Next in landscape.
-  const bool reverseLandscapeSidePair = isX3 ? landscapeCCW : landscapeCW;
+  // Classic also has one side key on each edge. Match its X3-style hints;
+  // keep value adjustment and reader page mappings independent below.
+  const bool reverseLandscapeSidePair = (isX3 || gpio.deviceIsX4Classic()) ? landscapeCCW : landscapeCW;
   const bool reverseSidePair = inverted || reverseLandscapeSidePair;
   const ButtonIndex sideFirst = reverseSidePair ? sideHw.second : sideHw.first;
   const ButtonIndex sideSecond = reverseSidePair ? sideHw.first : sideHw.second;

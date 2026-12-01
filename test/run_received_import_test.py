@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='yomuka-batch-') as directory:
     production=(root/'src/sync/ReceivedSnapshotImport.cpp').read_text(encoding='utf-8')
     body='namespace yomuka::sync {'+production.split('namespace yomuka::sync {',1)[1]
     body=body.replace('SETTINGS.loadFromFile()', 'fakeLoadSettings()')
-    service.write_text('#include "'+(root/'test/batch_import/import_boundary.h').as_posix()+'"\n'+body,encoding='utf-8')
+    service.write_text('#include "sync/ImportStackDiagnostics.h"\n#include "'+(root/'test/batch_import/import_boundary.h').as_posix()+'"\n'+body,encoding='utf-8')
     sources=['StorageIo','SyncProgress','ProgressStorage','BookmarkStorage','SnapshotValidation','ImportTransaction','SnapshotExchange','ReceivedBookScanner','SnapshotBookProbe']
     command += [str(root/'src/sync'/f'{name}.cpp') for name in sources]
     command += [str(root/name) for name in ['src/BookReaderSettings.cpp','src/ReadingHistoryStore.cpp','test/batch_import/test_received_import.cpp']]

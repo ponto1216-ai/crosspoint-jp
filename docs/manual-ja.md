@@ -1,8 +1,8 @@
 # Yomuka ユーザーマニュアル
 
-このマニュアルは、Xteink X3 / X4でYomukaを使うための案内です。目的に合うページを選んでください。
+このマニュアルは、Xteink X3 / X4 / X4 ClassicでYomukaを使うための案内です。目的に合うページを選んでください。
 
-X4 Classic（X4 V2）は未対応です。このマニュアルの導入・更新手順や安定版を使用しないでください。Experimental基盤の状況は[X4 Classic Experimental確認手順](x4-classic-experimental-ja.md)を参照してください。
+X4 Classic（X4 V2）はv0.8.6から専用ファームウェアで対応します。確認済み範囲と制限は[X4 Classicの案内](x4-classic-ja.md)を参照してください。
 
 端末の画面に表示される操作名に合わせて案内します。版ごとに変わる機能、更新時の注意、確認済み範囲はリリースノートへ分けています。
 
@@ -18,7 +18,7 @@ X4 Classic（X4 V2）は未対応です。このマニュアルの導入・更�
 | UIの向き・ボタン・スリープ・言語を設定する／X3の傾きセンサーを確認する | [本体と操作の設定](device-settings-ja.md) |
 | Wi-Fiで本を転送する・青空文庫を使う | [Wi-Fiとファイル転送](wifi-transfer-ja.md) |
 | 読書位置・しおり・本の設定・履歴を別端末へ渡す（v0.8.1以降） | [読書データを共有する](reading-data-sharing-ja.md) |
-| インストール・アップデートする | [ファームウェアの導入と更新](firmware-update-ja.md) |
+| インストール・アップデートする／純正ファームウェアに戻す | [ファームウェアの導入と更新](firmware-update-ja.md) |
 | 表示や動作の問題を調べる | [困ったとき](troubleshooting-ja.md) |
 | 診断レポートやクラッシュ記録を送る | [不具合の報告](reporting-bugs-ja.md) |
 
