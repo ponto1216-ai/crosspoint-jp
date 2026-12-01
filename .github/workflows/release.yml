@@ -60,19 +60,12 @@ jobs:
           pio run -e gh_release | tee pio.log
           pio run -e x4c_release | tee pio-x4-classic.log
 
-          firmware="$(find .pio/build -maxdepth 3 -type f -path "*/firmware.bin" | grep "/gh_release/" | head -n1)"
-          bootloader="$(find .pio/build -maxdepth 3 -type f -path "*/bootloader.bin" | grep "/gh_release/" | head -n1)"
-          partitions="$(find .pio/build -maxdepth 3 -type f -path "*/partitions.bin" | grep "/gh_release/" | head -n1)"
-
-          if [ -z "${firmware}" ] || [ -z "${bootloader}" ] || [ -z "${partitions}" ]; then
-            echo "Expected gh_release artifacts not found."
-            find .pio/build -maxdepth 4 -type f | sort || true
-            exit 1
-          fi
-
-          cp "${firmware}" firmware.bin
-          cp "${bootloader}" bootloader.bin
-          cp "${partitions}" partitions.bin
+          test -s .pio/build/gh_release/firmware.bin
+          test -s .pio/build/gh_release/bootloader.bin
+          test -s .pio/build/gh_release/partitions.bin
+          cp .pio/build/gh_release/firmware.bin firmware.bin
+          cp .pio/build/gh_release/bootloader.bin bootloader.bin
+          cp .pio/build/gh_release/partitions.bin partitions.bin
           test -s .pio/build/x4c_release/firmware.bin
           cp .pio/build/x4c_release/firmware.bin firmware-x4-classic.bin
 
