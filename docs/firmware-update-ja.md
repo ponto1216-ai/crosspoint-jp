@@ -33,7 +33,7 @@ X3と旧X4は共通のESP32-C3用ファームウェア、X4 Classicは専用のE
 
 この経路は、純正状態のX4 Classic（UC8279、VER `0x68`の1個体）からv0.8.6候補を導入し、画面・読書・USBなしのスリープ復帰まで実機確認しました。上流CrossPointのWeb Flasherを使用します。Yomuka Web FlasherではClassicのインストール操作を無効にしています。
 
-1. 導入前に、[上流のAdvanced flash controls](https://crosspointreader.com/debug)で **Back up full flash → Save full flash** を実行し、その端末自身の16 MBバックアップを安全な場所に保管します。SDカードの本・フォント・設定も別にバックアップします。全フラッシュには端末固有の情報が含まれるため、公開しないでください。
+1. 導入前に、[上流のAdvanced flash controls](https://crosspointreader.com/debug)で **Back up full flash → Save full flash** を実行し、その端末自身の16 MBバックアップを安全な場所に保管します。保存された`flash.bin`が16,777,216バイトあることを確認してください。SDカードの本・フォント・設定も別にバックアップします。全フラッシュには端末固有の情報が含まれるため、公開しないでください。この画面からのバックアップ取得と全フラッシュの書き戻しは、Yomukaでは実機未検証です。
 2. [Yomukaのリリース](https://github.com/ponto1216-ai/crosspoint-jp/releases)から **`firmware-x4-classic.bin`** をダウンロードします。X3・旧X4用`firmware.bin`や`bootloader.bin`、`partitions.bin`は選ばないでください。
 3. [上流のインストールページ](https://crosspointreader.com/install)をPCのChromeまたはEdgeで開き、機種 **X4 Classic** を選びます。**Advanced options → Custom .bin** を開いて、ダウンロードした`firmware-x4-classic.bin`を指定します。
 4. 画面に **Upload a .bin file to flash to the OTA partition** と表示され、機種とファイル名が正しいことを確認して **Flash** を押します。**Factory Firmware**、**Write full flash**、**Repair** はこの導入では選びません。

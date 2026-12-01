@@ -51,8 +51,8 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input, const bool
                                      : input.wasReleased(MappedInputManager::Button::Right);
   const bool powerTurn = SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN &&
                          input.wasReleased(MappedInputManager::Button::Power);
-  const bool prev = tiltPrev || (reverseFrontButtons ? frontForward : frontBack) ||
-                    (reverseSideButtons ? sideForward : sideBack);
+  const bool prev =
+      tiltPrev || (reverseFrontButtons ? frontForward : frontBack) || (reverseSideButtons ? sideForward : sideBack);
   const bool next = tiltNext || powerTurn || (reverseFrontButtons ? frontBack : frontForward) ||
                     (reverseSideButtons ? sideBack : sideForward);
   return {prev, next, tiltPrev || tiltNext};

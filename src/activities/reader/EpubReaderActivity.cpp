@@ -689,8 +689,7 @@ void EpubReaderActivity::loop() {
       gpio.deviceIsX4Classic() && orientation == GfxRenderer::Orientation::LandscapeClockwise;
   const bool reverseFrontButtons =
       verticalMode && (orientation == GfxRenderer::Orientation::LandscapeCounterClockwise || classicLeftSideUp);
-  const bool reverseSideButtons =
-      classicLeftSideUp && !verticalMode;
+  const bool reverseSideButtons = classicLeftSideUp && !verticalMode;
   auto [prevTriggered, nextTriggered, fromTilt] =
       ReaderUtils::detectPageTurn(mappedInput, reverseFrontButtons, reverseSideButtons);
   (void)fromTilt;
@@ -1101,21 +1100,21 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       const uint16_t savedPage = section && !savedFinished ? section->currentPage : 0;
       const uint16_t savedPageCount = section && !savedFinished ? section->pageCount : 0;
       const int savedPercent = savedFinished ? 100 : calculateBookPercent(savedPage, savedPageCount);
-      startActivityForResult(
-          std::make_unique<BookCacheClearActivity>(renderer, mappedInput, epub),
-          [this, hasProgress, savedFinished, savedSpineIndex, savedPage, savedPageCount,
-           savedPercent](const ActivityResult& result) {
-            if (!result.isCancelled) {
-              section.reset();
-              // progress.bin is deliberately restored after the cache directory is removed.
-              // It is the only per-book state retained by this operation.
-              if (hasProgress && epub) {
-                epub->setupCacheDir();
-                saveProgress(savedSpineIndex, savedPage, savedPageCount, savedFinished, savedPercent);
-              }
-              onGoHome();
-            }
-          });
+      startActivityForResult(std::make_unique<BookCacheClearActivity>(renderer, mappedInput, epub),
+                             [this, hasProgress, savedFinished, savedSpineIndex, savedPage, savedPageCount,
+                              savedPercent](const ActivityResult& result) {
+                               if (!result.isCancelled) {
+                                 section.reset();
+                                 // progress.bin is deliberately restored after the cache directory is removed.
+                                 // It is the only per-book state retained by this operation.
+                                 if (hasProgress && epub) {
+                                   epub->setupCacheDir();
+                                   saveProgress(savedSpineIndex, savedPage, savedPageCount, savedFinished,
+                                                savedPercent);
+                                 }
+                                 onGoHome();
+                               }
+                             });
       break;
     }
     case EpubReaderMenuActivity::MenuAction::SCREENSHOT: {
@@ -2121,8 +2120,8 @@ void EpubReaderActivity::renderRubyAdjustOverlay() const {
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   // Classic's hints follow logical Up/Down, exactly like the Y decrement/increment
   // handlers. Do not apply the legacy X4 CCW label exchange to this split layout.
-  const bool swapRubyYHints = !gpio.deviceIsX4Classic() &&
-                              orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+  const bool swapRubyYHints =
+      !gpio.deviceIsX4Classic() && orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
   GUI.drawSideButtonHints(renderer, swapRubyYHints ? tr(STR_RUBY_Y_PLUS) : tr(STR_RUBY_Y_MINUS),
                           swapRubyYHints ? tr(STR_RUBY_Y_MINUS) : tr(STR_RUBY_Y_PLUS));
 }

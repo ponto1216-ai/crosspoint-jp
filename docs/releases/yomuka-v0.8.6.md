@@ -4,13 +4,13 @@
 
 ### X4 Classic（X4 V2）対応
 
-X4 Classic用のESP32-S3ファームウェアを追加しました。X3・旧X4の共通ESP32-C3ファームウェアとは別ファイルです。純正Classicからの初回導入と導入後のSDカード更新には`firmware-x4-classic.bin`を使用します。初回導入は[Classic専用手順](../firmware-update-ja.md#x4-classicの初回導入pc)に従い、上流Web FlasherのCustom .binを選んでください。旧X4用の`firmware.bin`はClassicには使えません。
+X4 Classic用のESP32-S3ファームウェアを追加しました。X3・旧X4の共通ESP32-C3ファームウェアとは別ファイルです。純正Classicからの初回導入と導入後のSDカード更新には`firmware-x4-classic.bin`を使用します。初回導入は[Classic専用手順](https://github.com/ponto1216-ai/crosspoint-jp/blob/main/docs/firmware-update-ja.md#x4-classicの初回導入pc)に従い、上流Web FlasherのCustom .binを選んでください。旧X4用の`firmware.bin`はClassicには使えません。
 
 Classicでは、表示・6操作キー・読書・SDフォント・挿絵・しおり・読書位置復元・青空文庫・WebUI・Calibre・読書データ移行を実機で確認しました。USBを外したスリープ復帰、RTC ON/OFF各10回、Wi-Fi時刻同期後の時計保持、約7時間48分のスリープ後の時刻一致も確認しました。
 
 サイドボタンのヒントをX3と同じ左右配置へ調整しました。4方向の読書操作とメニュー操作、ルビ位置調整、行間設定のボタン対応を実機で確認しました。受信した読書データの取り込み時クラッシュ、一括キャッシュ生成後のカーソル連続移動、Wi-Fi同期後にRTCが古い時刻のまま残る問題を修正しました。
 
-確認済みの実機はUC8279・VER `0x68`の1個体です。別の表示コントローラ個体、USBストレージ、充電状態の自動判定、傾きページ送り、スリープ電流、Recoveryからの実書込は未確認または非対応です。詳細は[X4 Classicの案内](../x4-classic-ja.md)を参照してください。
+確認済みの実機はUC8279・VER `0x68`の1個体です。別の表示コントローラ個体、USBストレージ、充電状態の自動判定、傾きページ送り、スリープ電流、Recoveryからの実書込は未確認または非対応です。詳細は[X4 Classicの案内](https://github.com/ponto1216-ai/crosspoint-jp/blob/main/docs/x4-classic-ja.md)を参照してください。
 
 ### X3・旧X4
 
