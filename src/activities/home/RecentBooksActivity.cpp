@@ -497,7 +497,7 @@ void RecentBooksActivity::render(RenderLock&&) {
           ? tr(STR_DELETE)
           : (screen == Screen::Menu ? tr(STR_SELECT)
                                     : (meterTimeRecovery ? tr(STR_READING_METER_SYNC_TIME)
-                                                           : (screen == Screen::Meter ? "" : tr(STR_OPEN))));
+                                                         : (screen == Screen::Meter ? "" : tr(STR_OPEN))));
   const bool compactMeterPaging =
       screen == Screen::Meter && (usesCompactMeterLayout() || layout.landscape) && meterSummary.hasCalendarTime;
   const char* previousLabel = compactMeterPaging && meterPage == MeterPage::Details

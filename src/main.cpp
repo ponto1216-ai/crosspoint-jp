@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <BatteryMonitor.h>
 #include <BoardConfig.h>
+#include <BootScreenPolicy.h>
 #include <Epub.h>
 #include <Epub/blocks/TextBlock.h>
 #include <FontCacheManager.h>
@@ -8,7 +9,6 @@
 #include <FontManager.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
-#include <BootScreenPolicy.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalRTC.h>
