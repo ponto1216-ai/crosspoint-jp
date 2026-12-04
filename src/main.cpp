@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <BatteryMonitor.h>
 #include <BoardConfig.h>
+#include <BootScreenPolicy.h>
 #include <Epub.h>
 #include <Epub/blocks/TextBlock.h>
 #include <FontCacheManager.h>
@@ -420,6 +421,7 @@ void setup() {
   // Do not gate the X4 chord on the reset classification: its power latch can
   // report Other despite a physical POWER-button start.
   const auto wakeupReason = gpio.getWakeupReason();
+  const bool resumedFromFullPowerOff = BootScreenPolicy::consumeFullPowerOffSleep();
 #if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
   X4cWakeTrace::record.classifiedWake = static_cast<int>(wakeupReason);
 #endif
@@ -573,7 +575,7 @@ void setup() {
   return;
 #endif
 
-  activityManager.goToBoot();
+  if (BootScreenPolicy::showSplash(esp_reset_reason(), resumedFromFullPowerOff)) activityManager.goToBoot();
 
   APP_STATE.loadFromFile();
 

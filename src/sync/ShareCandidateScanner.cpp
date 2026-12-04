@@ -165,7 +165,7 @@ bool ShareCandidateScanner::step() {
     case Phase::BookData: {
       auto entry = bookDirectory ? bookDirectory.openNextFile() : FsFile{};
       if (!entry) {
-        bookDirectory.close();
+        if (bookDirectory) bookDirectory.close();
         phase = Phase::Paths;
         break;
       }

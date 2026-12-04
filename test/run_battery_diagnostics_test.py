@@ -18,7 +18,8 @@ for c3, level in [(1, 1), (1, 2), (0, 1)]:
     command += ['-std=c++20', '-O0', f'-DFREEINK_MCU_C3={c3}', f'-DLOG_LEVEL={level}',
                 f'-I{root / "test/battery_diagnostics/stubs"}', f'-I{root / "lib/hal"}',
                 str(root / 'test/battery_diagnostics/BatteryDiagnosticsTest.cpp'),
-                str(root / 'lib/hal/HalPowerManager.cpp'), '-o', str(exe)]
+                str(root / 'lib/hal/HalPowerManager.cpp'),
+                str(root / 'test/battery_diagnostics/stubs/BootScreenPolicy.cpp'), '-o', str(exe)]
     subprocess.run(command, check=True)
     subprocess.run([str(exe)], check=True)
 

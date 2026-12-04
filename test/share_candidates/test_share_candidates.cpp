@@ -54,6 +54,31 @@ const ShareCandidate* find(const ShareCandidateScanner& scanner, uint64_t id) {
   return nullptr;
 }
 int main() {
+  // Issue #46: a fresh SD has no per-book directory. Match the production
+  // HalFile contract so closing a default-constructed handle aborts the test.
+  for (bool fullSearch : {false, true}) {
+    Storage = FakeStorage{};
+    Storage.assertValidClose = true;
+    CHECK(!Storage.exists("/.crosspoint/books"));
+    const auto before = Storage.snapshot();
+    ShareCandidateScanner empty(fullSearch);
+    CHECK(finish(empty) && empty.books().empty() && empty.warnings == 0);
+    CHECK(Storage.snapshot() == before);
+
+    // History-only books must still be discovered without per-book files.
+    auto historyOnly = history();
+    historyBook(historyOnly, 1, "/one.epub", "One");
+    putJson("/.crosspoint/reading-history.json", historyOnly);
+    Storage.put("/one.epub", key(1));
+    CHECK(!Storage.exists("/.crosspoint/books"));
+    const auto historyBefore = Storage.snapshot();
+    ShareCandidateScanner historyScanner(fullSearch);
+    CHECK(finish(historyScanner) && historyScanner.books().size() == 1);
+    CHECK(find(historyScanner, 1) && find(historyScanner, 1)->resolved());
+    CHECK(historyScanner.warnings == 0);
+    CHECK(Storage.snapshot() == historyBefore);
+  }
+  Storage = FakeStorage{};
   // Ordering survives unknown clocks; tombstones and zero-second sessions count.
   auto doc = history();
   historyBook(doc, 2, "/old.epub", "Second");

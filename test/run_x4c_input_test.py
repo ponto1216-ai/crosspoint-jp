@@ -25,6 +25,10 @@ int esp_sleep_get_wakeup_cause(){return cause;}
 int esp_reset_reason(){return reset;}
 uint64_t esp_sleep_get_ext1_wakeup_status(){return wakeMask;}
 int sleepStep=0;
+int sleepMarks=0;
+namespace BootScreenPolicy {
+void markFullPowerOffSleep(){++sleepMarks;}
+}
 struct StorageStub {void shutdown(){assert(sleepStep++==0);}} Storage;
 namespace freeink {
 struct PowerManager {
@@ -52,8 +56,8 @@ int main(){
   std::fill(levels,levels+64,HIGH);
   assert(!gpio.rawInputActive());
   gpio.inputMgr.power=true; assert(gpio.rawInputActive()); gpio.inputMgr.power=false;
-  gpio.startDeepSleep(false);assert(sleepStep==1+FREEINK_DEVICE_X4CLASSIC);
-  sleepStep=0;gpio.startDeepSleep(true);assert(sleepStep==2+FREEINK_DEVICE_X4CLASSIC);
+  gpio.startDeepSleep(false);assert(sleepStep==1+FREEINK_DEVICE_X4CLASSIC);assert(sleepMarks==0);
+  sleepStep=0;gpio.startDeepSleep(true);assert(sleepStep==2+FREEINK_DEVICE_X4CLASSIC);assert(sleepMarks==1);
 #if FREEINK_DEVICE_X4CLASSIC
   const auto& in=BoardConfig::ACTIVE.input;
   for(int pin : {in.back,in.confirm,in.left,in.right,in.up,in.down}) {
