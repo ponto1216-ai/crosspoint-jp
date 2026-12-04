@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yomuka Flasher</title>
+  <script
+    type="module"
+    src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
+  ></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 2rem 1rem;
+      color: #1a1a1a;
+      line-height: 1.6;
+    }
+    h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+    .subtitle { color: #666; margin-bottom: 2rem; font-size: 0.9rem; }
+    .channel-select {
+      background: #f5f5f5;
+      border-radius: 8px;
+      padding: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .device-select { margin-bottom: 1.5rem; }
+    .device-select label { display: block; font-weight: 600; margin-bottom: 0.5rem; }
+    .device-select select { width: 100%; padding: 0.65rem; font: inherit; }
+    .device-note { color: #555; font-size: 0.85rem; margin-top: 0.5rem; }
+    .channel-select h2 { font-size: 1rem; margin-bottom: 0.75rem; }
+    .channel-option {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0;
+    }
+    .channel-option label { cursor: pointer; }
+    .channel-option .desc { color: #666; font-size: 0.85rem; margin-left: 1.5rem; }
+    .version-info {
+      font-size: 0.85rem;
+      color: #666;
+      margin-left: 1.5rem;
+      margin-top: 0.25rem;
+    }
+    .install-section { text-align: center; margin: 2rem 0; }
+    .instructions {
+      background: #f9f9f9;
+      border-radius: 8px;
+      padding: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .instructions h2 { font-size: 1rem; margin-bottom: 0.75rem; }
+    .instructions ol { padding-left: 1.5rem; }
+    .instructions li { margin-bottom: 0.5rem; }
+    .warning {
+      background: #fff3cd;
+      border: 1px solid #ffc107;
+      border-radius: 8px;
+      padding: 1rem;
+      font-size: 0.85rem;
+    }
+    .warning h2 { font-size: 1rem; margin-bottom: 0.5rem; }
+    .warning ul { padding-left: 1.5rem; }
+    .warning li { margin-bottom: 0.25rem; }
+    .no-serial {
+      display: none;
+      background: #f8d7da;
+      border: 1px solid #f5c6cb;
+      border-radius: 8px;
+      padding: 1rem;
+      margin-bottom: 1.5rem;
+      font-size: 0.85rem;
+    }
+    .disabled { opacity: 0.5; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <h1>Yomuka Flasher</h1>
+  <p class="subtitle">ブラウザからXteinkデバイスにファームウェアを書き込めます</p>
+
+  <div class="no-serial" id="no-serial">
+    <strong>お使いのブラウザはWeb Serial APIに対応していません。</strong><br>
+    Chrome 89以降 または Edge 89以降をご利用ください。
+  </div>
+
+  <div class="device-select">
+    <label for="device">端末を選択</label>
+    <select id="device">
+      <option value="x3-x4">Xteink X3 / 旧X4（共通）</option>
+      <option value="x4-classic">Xteink X4 Classic（X4 V2）</option>
+    </select>
+    <p class="device-note">X4 Classicは旧X4とは別のファームウェアです。端末名を確認してください。</p>
+  </div>
+
+  <div class="channel-select">
+    <h2>ファームウェアの選択</h2>
+    <div class="channel-option">
+      <input type="radio" id="ch-dev" name="channel" value="dev" checked>
+      <label for="ch-dev"><strong>開発版 (Dev Build)</strong></label>
+    </div>
+    <div class="desc">最新のmaster変更を含むビルド。新機能をいち早く試せます。</div>
+    <div class="version-info" id="version-dev"></div>
+
+    <div class="channel-option" style="margin-top: 0.75rem;">
+      <input type="radio" id="ch-stable" name="channel" value="stable">
+      <label for="ch-stable"><strong>安定版 (Stable)</strong></label>
+    </div>
+    <div class="desc">テスト済みの安定リリース。</div>
+    <div class="version-info" id="version-stable"></div>
+  </div>
+
+  <div class="install-section">
+    <esp-web-install-button id="install-btn">
+      <button id="install-activate" slot="activate" disabled>インストール</button>
+      <span slot="unsupported">
+        お使いのブラウザは対応していません。Chrome または Edge をご利用ください。
+      </span>
+      <span slot="not-allowed">
+        HTTPS接続が必要です。
+      </span>
+    </esp-web-install-button>
+    <p class="version-info" id="install-status">配布ファイルを確認しています…</p>
+    <p class="version-info" id="classic-guide" hidden>
+      X4 Classicの初回導入は、<a href="https://github.com/ponto1216-ai/crosspoint-jp/blob/main/docs/x4-classic-ja.md">機種専用の手順</a>に従ってください。
+    </p>
+  </div>
+
+  <div class="instructions">
+    <h2>使い方</h2>
+    <ol>
+      <li>端末を選択し、機種名とファームウェアの版を確認</li>
+      <li>XteinkデバイスをUSB-Cケーブルでパソコンに接続</li>
+      <li>「インストール」をクリック</li>
+      <li>シリアルポートの選択ダイアログでデバイスを選択</li>
+      <li>書き込みが完了するまで待機（約2分）</li>
+    </ol>
+  </div>
+
+  <div class="warning">
+    <h2>注意事項</h2>
+    <ul>
+      <li>対応ブラウザ: Chrome 89+, Edge 89+（Safari, Firefoxは非対応）</li>
+      <li>初回書き込みではデータが消去される場合があります。事前にSDカードと必要な設定をバックアップしてください</li>
+      <li>端末と違う機種のファームウェアを選ばないでください</li>
+      <li>書き込み中はケーブルを抜かないでください</li>
+      <li>書き込み後、デバイスは自動的に再起動します</li>
+    </ul>
+  </div>
+
+  <script>
+    // Web Serial API非対応ブラウザの検出
+    if (!('serial' in navigator)) {
+      document.getElementById('no-serial').style.display = 'block';
+    }
+
+    // 機種とチャンネルごとに独立したマニフェストを使う。
+    const installBtn = document.getElementById('install-btn');
+    const activate = document.getElementById('install-activate');
+    const device = document.getElementById('device');
+    const dev = document.getElementById('ch-dev');
+    const stable = document.getElementById('ch-stable');
+    const status = document.getElementById('install-status');
+    let selectionId = 0;
+    const manifestUrls = {
+      'x3-x4': { dev: './manifest_dev.json', stable: './manifest_stable.json' },
+      'x4-classic': {}
+    };
+
+    async function refreshSelection() {
+      const current = ++selectionId;
+      const classic = device.value === 'x4-classic';
+      document.getElementById('classic-guide').hidden = !classic;
+      dev.disabled = classic;
+      if (classic) stable.checked = true;
+      const channel = stable.checked ? 'stable' : 'dev';
+      const manifestUrl = manifestUrls[device.value][channel];
+      activate.disabled = true;
+      installBtn.removeAttribute('manifest');
+      status.textContent = '配布ファイルを確認しています…';
+      document.getElementById('version-dev').textContent = classic ? 'X4 Classicの開発版は提供していません。' : '';
+      document.getElementById('version-stable').textContent = '';
+      if (classic) {
+        status.textContent = 'X4 Classicは機種専用のWeb導入手順を使用してください。このページからは書き込めません。';
+        return;
+      }
+      try {
+        const response = await fetch(manifestUrl, { cache: 'no-store' });
+        if (!response.ok) throw new Error('manifest unavailable');
+        const data = await response.json();
+        if (current !== selectionId) return;
+        if (!data.version || !Array.isArray(data.builds) || data.builds.length !== 1) throw new Error('invalid manifest');
+        const expectedChip = classic ? 'ESP32-S3' : 'ESP32-C3';
+        if (data.builds[0].chipFamily !== expectedChip) throw new Error('wrong device manifest');
+        installBtn.manifest = manifestUrl;
+        activate.disabled = !('serial' in navigator);
+        document.getElementById(channel === 'stable' ? 'version-stable' : 'version-dev').textContent = 'バージョン: ' + data.version;
+        status.textContent = classic ? 'X4 Classic専用の安定版を選択中' : 'X3 / 旧X4共通版を選択中';
+      } catch (error) {
+        if (current !== selectionId) return;
+        status.textContent = 'この機種・版はまだ配布されていません。';
+      }
+    }
+    device.addEventListener('change', refreshSelection);
+    dev.addEventListener('change', refreshSelection);
+    stable.addEventListener('change', refreshSelection);
+    refreshSelection();
+  </script>
+</body>
+</html>
