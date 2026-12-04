@@ -37,7 +37,7 @@ X3と旧X4は共通のESP32-C3用ファームウェア、X4 Classicは専用のE
 2. [Yomukaのリリース](https://github.com/ponto1216-ai/crosspoint-jp/releases)から **`firmware-x4-classic.bin`** をダウンロードします。X3・旧X4用`firmware.bin`や`bootloader.bin`、`partitions.bin`は選ばないでください。
 3. [上流のインストールページ](https://crosspointreader.com/install)をPCのChromeまたはEdgeで開き、機種 **X4 Classic** を選びます。**Advanced options → Custom .bin** を開いて、ダウンロードした`firmware-x4-classic.bin`を指定します。
 4. 画面に **Upload a .bin file to flash to the OTA partition** と表示され、機種とファイル名が正しいことを確認して **Flash** を押します。**Factory Firmware**、**Write full flash**、**Repair** はこの導入では選びません。
-5. 完了後は画面の指示に従ってUSBを抜き差しし、電源ボタンで起動します。診断画面で`v0.8.6`と`X4 Classic`を確認し、1冊開いてページ送りとスリープ復帰を試します。
+5. 完了後は画面の指示に従ってUSBを抜き差しし、電源ボタンで起動します。診断画面で書き込んだファームウェアのバージョンと`X4 Classic`を確認し、1冊開いてページ送りとスリープ復帰を試します。
 
 この実機では導入前後のブートローダー・パーティション表・NVSが全バイト一致し、起動先情報だけがapp1へ切り替わりました。別のパネル個体、USB書き込みが制限された個体では未検証です。上流のUnlockerはYomukaの導入経路として使わないでください。
 

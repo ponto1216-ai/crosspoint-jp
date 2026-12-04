@@ -8,6 +8,7 @@
 
 #include <cassert>
 
+#include "BootScreenPolicy.h"
 #include "HalGPIO.h"
 
 #ifndef X3_BATTERY_DIAGNOSTICS
@@ -217,6 +218,7 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, bool useFullPowerOff) const 
   // ホールドすると、復帰後に時刻を失う。そのため完全電源断を行う経路だけで
   // FreeInkのレール停止を実行する。
   if (useFullPowerOff) {
+    BootScreenPolicy::markFullPowerOffSleep();
     freeink::PowerManager::powerDownRailsForSleep();
 #if FREEINK_MCU_C3
     if (gpio.deviceIsX4()) {

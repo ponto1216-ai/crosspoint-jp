@@ -28,6 +28,8 @@ constexpr StrId HISTORY_MENU_TITLES[] = {StrId::STR_BOOK_HISTORY, StrId::STR_REA
 constexpr StrId HISTORY_MENU_DESCRIPTIONS[] = {StrId::STR_BOOK_HISTORY_DESC, StrId::STR_READING_METER_DESC};
 constexpr UIIcon HISTORY_MENU_ICONS[] = {UIIcon::Recent, UIIcon::Library};
 
+bool usesCompactMeterLayout() { return gpio.deviceIsX3() || gpio.deviceIsX4Classic(); }
+
 Epub::CacheGenerationStatus fromCachedBookStatus(const CachedBookStatus status) {
   switch (status) {
     case CachedBookStatus::Resumable:
@@ -184,8 +186,8 @@ void RecentBooksActivity::loop() {
       onSelectBook(recentBooks[selectorIndex].path);
       return;
     }
-    if (screen == Screen::Meter && gpio.deviceIsX3() && !meterSummary.hasCalendarTime) {
-      // X3 can start without calendar time. Let the reader recover calendar-based
+    if (screen == Screen::Meter && usesCompactMeterLayout() && !meterSummary.hasCalendarTime) {
+      // These devices can start without calendar time. Let the reader recover calendar-based
       // statistics directly from the screen that explains why they are absent.
       startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                              [this](const ActivityResult&) {
@@ -208,12 +210,12 @@ void RecentBooksActivity::loop() {
   }
 
   if (screen == Screen::Meter) {
-    // The X3 keeps its compact overview readable by moving the graph and book
-    // ranking to a second page. X4 has sufficient room for the full dashboard.
+    // X3 and Classic keep the overview readable by moving the graph and book
+    // ranking to a second page. Old X4 retains its full dashboard.
     const auto orientation = renderer.getOrientation();
     const bool landscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
                            orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-    if ((gpio.deviceIsX3() || landscape) && meterSummary.hasCalendarTime) {
+    if ((usesCompactMeterLayout() || landscape) && meterSummary.hasCalendarTime) {
       buttonNavigator.onNextRelease([this] {
         if (meterPage == MeterPage::Overview) {
           meterPage = MeterPage::Details;
@@ -285,9 +287,8 @@ void RecentBooksActivity::render(RenderLock&&) {
   } else if (screen == Screen::Meter) {
     const auto& summary = meterSummary;
     const bool hasCalendarTime = summary.hasCalendarTime;
-    const bool isX3 = gpio.deviceIsX3();
     drawCentered(UI_12_FONT_ID, contentTop + 4, tr(STR_READING_METER));
-    const bool compactMeter = isX3 || layout.landscape;
+    const bool compactMeter = usesCompactMeterLayout() || layout.landscape;
     if (compactMeter) {
       const int rowLeft = layout.content.x + metrics.contentSidePadding + 8;
       const int rowRight = layout.content.x + layout.content.width - metrics.contentSidePadding - 8;
@@ -490,15 +491,15 @@ void RecentBooksActivity::render(RenderLock&&) {
   // Help text
   const char* backLabel =
       deleteMode != DeleteMode::None ? tr(STR_CANCEL) : (screen == Screen::Menu ? tr(STR_HOME) : tr(STR_BACK));
-  const bool x3MeterTimeRecovery = screen == Screen::Meter && gpio.deviceIsX3() && !meterSummary.hasCalendarTime;
+  const bool meterTimeRecovery = screen == Screen::Meter && usesCompactMeterLayout() && !meterSummary.hasCalendarTime;
   const char* confirmLabel =
       deleteMode != DeleteMode::None
           ? tr(STR_DELETE)
           : (screen == Screen::Menu ? tr(STR_SELECT)
-                                    : (x3MeterTimeRecovery ? tr(STR_READING_METER_SYNC_TIME)
+                                    : (meterTimeRecovery ? tr(STR_READING_METER_SYNC_TIME)
                                                            : (screen == Screen::Meter ? "" : tr(STR_OPEN))));
   const bool compactMeterPaging =
-      screen == Screen::Meter && (gpio.deviceIsX3() || layout.landscape) && meterSummary.hasCalendarTime;
+      screen == Screen::Meter && (usesCompactMeterLayout() || layout.landscape) && meterSummary.hasCalendarTime;
   const char* previousLabel = compactMeterPaging && meterPage == MeterPage::Details
                                   ? tr(STR_PREVIOUS)
                                   : (screen == Screen::Meter ? "" : tr(STR_DIR_UP));

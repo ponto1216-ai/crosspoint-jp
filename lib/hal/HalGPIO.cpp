@@ -8,6 +8,8 @@
 #include <XteinkDetect.h>
 #include <esp_sleep.h>
 
+#include "BootScreenPolicy.h"
+
 #if FREEINK_DEVICE_X4CLASSIC
 #include "HalStorage.h"
 #endif
@@ -313,6 +315,7 @@ void HalGPIO::startDeepSleep(bool cutPowerRails) {
 #endif
   // The profile owns the button polarity and MCU-specific wake primitive.
   if (cutPowerRails) {
+    BootScreenPolicy::markFullPowerOffSleep();
     freeink::PowerManager::powerDownRailsForSleep();
   }
   freeink::PowerManager::deepSleepUntilPowerButton();
