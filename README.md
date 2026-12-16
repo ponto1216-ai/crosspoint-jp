@@ -47,6 +47,8 @@ v0.8.1では、同じEPUBの読書位置・しおり・本の設定・本別履�
 
 v0.8.5ではTXTの読書処理をEPUBと共通化しました。変更内容、旧版からの読書位置の引き継ぎ、X3・X4での確認範囲は[v0.8.5リリースノート](docs/releases/yomuka-v0.8.5.md)を参照してください。
 
+v0.9.0ではBluetooth（BLE HID）ページ送りリモコンに対応しました。設定手順と対応機器の目安は[本体と操作の設定](docs/device-settings-ja.md#bluetoothページ送りv090以降)、変更内容は[v0.9.0リリースノート](docs/releases/yomuka-v0.9.0.md)を参照してください。
+
 ## リリースと不具合報告
 
 変更内容と更新時の注意は[Releases](https://github.com/ponto1216-ai/crosspoint-jp/releases)、現在の制限と切り分け方は[困ったとき](docs/troubleshooting-ja.md)に掲載しています。不具合は[報告ガイド](docs/reporting-bugs-ja.md)を参照し、[GitHub Issues](https://github.com/ponto1216-ai/crosspoint-jp/issues)へお知らせください。
