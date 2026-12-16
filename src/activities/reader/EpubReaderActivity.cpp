@@ -37,6 +37,7 @@
 #include "JsonSettingsIO.h"
 #include "MappedInputManager.h"
 #include "OrientationHelper.h"
+#include "PageRemote.h"
 #include "ProgressFile.h"
 #include "QrDisplayActivity.h"
 #include "ReaderUtils.h"
@@ -693,6 +694,10 @@ void EpubReaderActivity::loop() {
   auto [prevTriggered, nextTriggered, fromTilt] =
       ReaderUtils::detectPageTurn(mappedInput, reverseFrontButtons, reverseSideButtons);
   (void)fromTilt;
+  if (PageRemote::turn && !prevTriggered && !nextTriggered) {
+    prevTriggered = (PageRemote::turn > 0) == verticalMode;
+    nextTriggered = !prevTriggered;
+  }
   if (!prevTriggered && !nextTriggered) {
 #if defined(IDLE_IMAGE_PREFETCH_TEST)
     prefetchIdleImage();
@@ -717,7 +722,8 @@ void EpubReaderActivity::loop() {
     return;
   }
 
-  const bool skipChapter = SETTINGS.longPressChapterSkip && mappedInput.getHeldTime() > skipChapterMs;
+  const bool skipChapter =
+      !PageRemote::turn && SETTINGS.longPressChapterSkip && mappedInput.getHeldTime() > skipChapterMs;
 #if defined(IDLE_CHAPTER_DIAGNOSTICS)
   LOG_INF("NCH", "turn held=%lu skip=%d prev=%d next=%d", mappedInput.getHeldTime(), skipChapter, prevTriggered,
           nextTriggered);
@@ -1404,6 +1410,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                                   lineCompression, ds.extraParagraphSpacing, ds.paragraphAlignment, viewportWidth,
                                   viewportHeight, ds.hyphenationEnabled, ds.firstLineIndent, SETTINGS.embeddedStyle,
                                   SETTINGS.imageRendering, verticalMode, ds.charSpacing, ds.tateChuYokoMaxDigits)) {
+      // Keep the foreground chapter build ahead of a competing BLE start.
+      if (bleturner::holdsHeap()) bleturner::beforeChapterBuild();
       LOG_DBG("ERS", "Cache not found, building...");
       const uint32_t pageLayoutStartedAt = SD_FONT_DIAG_NOW_US();
       SD_FONT_DIAG_LOG("page_layout_before", 0);
@@ -1563,6 +1571,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                          section->currentPage);
     SD_FONT_DIAG_LOG("page_draw_before", 0);
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
+    bleturner::afterPaint();
     resumeState.markPageRendered();
     SD_FONT_DIAG_LOG_AFTER("page_draw_after", 0, pageDrawStartedAt);
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
@@ -1685,6 +1694,7 @@ void EpubReaderActivity::silentIndexNextChapterIfNeeded(const uint16_t viewportW
 
 #if defined(IDLE_CHAPTER_BUILD)
 void EpubReaderActivity::prefetchIdleChapter() {
+  if (bleturner::holdsHeap()) return;
   const uint32_t ready = chapterRenderReady.load();
   if (!ready || millis() - ready < 1500 || millis() - chapterLastInput < 1500 || automaticPageTurnActive ||
       rubyAdjustActive || SETTINGS.tiltPageTurn)
@@ -2189,6 +2199,7 @@ void EpubReaderActivity::restoreSavedPosition() {
 
 #if defined(IDLE_IMAGE_PREFETCH_TEST)
 void EpubReaderActivity::prefetchIdleImage() {
+  if (bleturner::holdsHeap()) return;
   const uint32_t ready = idleRenderReady.load();
   if (!ready || millis() - ready < 1000 || millis() - idleLastInput < 1000 || automaticPageTurnActive ||
       rubyAdjustActive || SETTINGS.tiltPageTurn)

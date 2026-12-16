@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "AozoraActivity.h"
+#include "BleSettingsActivity.h"
 #include "ButtonRemapActivity.h"
 #include "ClearCacheActivity.h"
 #include "CrossPointSettings.h"
@@ -64,6 +65,8 @@ const char* SettingsActivity::currentSettingDescription() const {
       return tr(STR_SETTINGS_DESC_REMAP_FRONT_BUTTONS);
     case SettingAction::CustomiseStatusBar:
       return tr(STR_SETTINGS_DESC_STATUS_BAR);
+    case SettingAction::Bluetooth:
+      return tr(STR_BLE_TURNER);
     case SettingAction::Network:
       return tr(STR_SETTINGS_DESC_NETWORK);
     case SettingAction::ClearCache:
@@ -133,6 +136,9 @@ void SettingsActivity::rebuildSettingsLists() {
   controlsSettings.insert(controlsSettings.begin(),
                           SettingInfo::Action(StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons));
   systemSettings.insert(systemSettings.begin(), SettingInfo::Action(StrId::STR_LANGUAGE, SettingAction::Language));
+#if FREEINK_CAP_BLE_HID_HOST
+  systemSettings.insert(systemSettings.begin(), SettingInfo::Action(StrId::STR_BLE_TURNER, SettingAction::Bluetooth));
+#endif
   systemSettings.insert(systemSettings.begin(), SettingInfo::Action(StrId::STR_WIFI_NETWORKS, SettingAction::Network));
 
   managementSettings.push_back(SettingInfo::Action(StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate));
@@ -416,6 +422,11 @@ void SettingsActivity::changeCurrentSetting(const int delta, const bool activate
         break;
       case SettingAction::CustomiseStatusBar:
         startActivityForResult(std::make_unique<StatusBarSettingsActivity>(renderer, mappedInput), resultHandler);
+        break;
+      case SettingAction::Bluetooth:
+#if FREEINK_CAP_BLE_HID_HOST
+        startActivityForResult(std::make_unique<BleSettingsActivity>(renderer, mappedInput), resultHandler);
+#endif
         break;
       case SettingAction::Network:
         startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput, false), resultHandler);

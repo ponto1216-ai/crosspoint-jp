@@ -54,6 +54,7 @@ class TxtReaderActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  bool acceptsRemotePages() const override { return true; }
   bool isReaderActivity() const override { return true; }
   bool supportsLandscape() const override { return true; }
 };

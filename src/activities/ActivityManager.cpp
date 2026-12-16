@@ -3,6 +3,7 @@
 #include <HalPowerManager.h>
 
 #include "OrientationHelper.h"
+#include "PageRemote.h"
 #include "SdCardFontGlobals.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
@@ -38,7 +39,9 @@ void ActivityManager::renderTaskLoop() {
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
+      const bool reading = currentActivity->acceptsRemotePages();
       currentActivity->render(std::move(lock));
+      if (reading && lock.ownsLock()) PageRemote::painted = true;
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
@@ -53,12 +56,14 @@ void ActivityManager::renderTaskLoop() {
 }
 
 void ActivityManager::loop() {
-  if (currentActivity) {
+  if (currentActivity && (!PageRemote::config.enabled || pendingAction == PendingAction::None)) {
     // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
     currentActivity->loop();
   }
 
   while (pendingAction != PendingAction::None) {
+    // Teardown may need several passes. Do not enter a network activity until BLE has released the radio.
+    if ((PageRemote::config.enabled || bleturner::status().stopping) && !bleturner::beforeScreenChange()) return;
     if (pendingAction == PendingAction::Pop) {
       RenderLock lock;
 
@@ -82,6 +87,7 @@ void ActivityManager::loop() {
         continue;  // Will launch goHome immediately
 
       } else {
+        PageRemote::painted = false;
         currentActivity = std::move(stackActivities.back());
         stackActivities.pop_back();
         OrientationHelper::applyOrientation(renderer, mappedInput, currentActivity.get());
@@ -124,6 +130,7 @@ void ActivityManager::loop() {
         LOG_DBG("ACT", "Pushed to activity stack, new size = %zu", stackActivities.size());
       }
       pendingAction = PendingAction::None;
+      PageRemote::painted = false;
       currentActivity = std::move(pendingActivity);
 
       lock.unlock();  // onEnter may acquire its own lock
@@ -222,6 +229,10 @@ void ActivityManager::popActivity() {
 }
 
 bool ActivityManager::preventAutoSleep() const { return currentActivity && currentActivity->preventAutoSleep(); }
+
+bool ActivityManager::acceptsRemotePages() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsRemotePages();
+}
 
 bool ActivityManager::isReaderActivity() const { return currentActivity && currentActivity->isReaderActivity(); }
 

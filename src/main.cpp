@@ -1,3 +1,7 @@
+#include "PageRemote.h"
+#if FREEINK_CAP_BLE_HID_HOST
+#include <WiFi.h>
+#endif
 #include <Arduino.h>
 #include <BatteryMonitor.h>
 #include <BoardConfig.h>
@@ -266,6 +270,7 @@ void enterDeepSleep() {
   // Finish or confirm closure of the gauge before powering down.
   if (powerManager.gaugeCapacityPending()) return;
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
+  if (!bleturner::beforeSleep(2000)) return;
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
   APP_STATE.saveToFile();
   appendPowerLog("SLEEP");
@@ -372,6 +377,68 @@ static void resetSpiPins() {
   }
 #endif
 }
+
+namespace PageRemote {
+static std::atomic<bool> fullSpeed{false};
+#if FREEINK_CAP_BLE_HID_HOST
+void save() { SETTINGS.saveToFile(); }
+
+static bool releaseCaches() {
+  RenderLock lock(RenderLock::TryLock::Now);
+  if (!lock.ownsLock()) return false;
+  fontCacheManager.releaseSdFontCaches();
+  return true;
+}
+
+static bool deliver(bleturner::Action action) {
+  if (turn || !activityManager.acceptsRemotePages() || !painted.load() || RenderLock::peek()) return false;
+  if (action == bleturner::Action::NextPage) turn = 1;
+  if (action == bleturner::Action::PrevPage) turn = -1;
+  return turn != 0;
+}
+
+static void begin() {
+  static const bleturner::Host host{[] {
+                                      return bleturner::Heap{
+                                          heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                                          heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)};
+                                    },
+                                    releaseCaches,
+                                    deliver,
+                                    [] { return true; },
+                                    [] { return false; },
+                                    [] {},  // Do not force a reboot on low memory.
+                                    [](bool hold) {
+                                      fullSpeed = hold;
+                                      if (hold) powerManager.setPowerSaving(false);
+                                    },
+                                    [](bool, const char* fmt, va_list args) { vprintf(fmt, args); },
+                                    nullptr};
+  bleturner::begin(host, config);
+}
+#endif
+
+static bool poll() {
+  turn = 0;
+#if FREEINK_CAP_BLE_HID_HOST
+  static uint32_t visit = 0;
+  static bool reading = false;
+  const bool active = activityManager.acceptsRemotePages();
+  if (active && !reading) ++visit;
+  reading = active;
+  bleturner::Scene scene{};
+  scene.where = active ? bleturner::Where::Reader : bleturner::Where::Elsewhere;
+  scene.visit = visit;
+  scene.pageShown = active && PageRemote::painted.load();
+  scene.wifiOn = config.enabled && WiFi.getMode() != WIFI_MODE_NULL;
+  scene.localKey = gpio.wasAnyReleased();
+  if (active && config.enabled && scene.localKey && bleturner::status().idleStopped) bleturner::requestConnect();
+  return bleturner::tick(scene);
+#else
+  return false;
+#endif
+}
+}  // namespace PageRemote
 
 void setup() {
 #if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
@@ -494,6 +561,9 @@ void setup() {
   HalSystem::checkPanic();
 
   SETTINGS.loadFromFile();
+#if FREEINK_CAP_BLE_HID_HOST
+  PageRemote::begin();
+#endif
   I18N.loadSettings();
 #ifdef SIMULATOR
   if (const char* language = std::getenv("CROSSPOINT_SIM_LANGUAGE")) {
@@ -711,7 +781,7 @@ void loop() {
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
-  if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || halTiltSensor.hadActivity() ||
+  if (PageRemote::poll() || gpio.wasAnyPressed() || gpio.wasAnyReleased() || halTiltSensor.hadActivity() ||
       activityManager.preventAutoSleep()) {
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
@@ -828,7 +898,7 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
+    if (!PageRemote::fullSpeed && millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
 #ifndef CROSSPOINT_HEAP_TRACE
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
