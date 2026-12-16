@@ -6,28 +6,12 @@ on:
       - 'yomuka-v*'
 
 jobs:
-  build-release:
+  prepare:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-          enable-cache: false
-
-      - name: Install PlatformIO Core
-        run: uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
-
       - name: Parse release version
         id: release
         run: |
@@ -48,47 +32,161 @@ jobs:
             PRERELEASE=true
           fi
 
-          sed -i "s/^version = .*/version = ${VERSION}/" platformio.ini
-          grep -Fx "version = ${VERSION}" platformio.ini
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
-          echo "Building Yomuka ${VERSION} from tag ${TAG}"
+          echo "Preparing Yomuka ${VERSION} from tag ${TAG} (prerelease=${PRERELEASE})"
 
-      - name: Build Yomuka
+  build-gh-release:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Install PlatformIO Core
+        run: uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
+
+      - name: Apply release version
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = .*/version = ${RELEASE_VERSION}/" platformio.ini
+          grep -Fx "version = ${RELEASE_VERSION}" platformio.ini
+
+      - name: Build Yomuka (gh_release)
         run: |
           set -euo pipefail
           pio run -e gh_release | tee pio.log
-          pio run -e x4c_release | tee pio-x4-classic.log
+          ls -la .pio/build/gh_release
 
-          test -s .pio/build/gh_release/firmware.bin
-          test -s .pio/build/gh_release/bootloader.bin
-          test -s .pio/build/gh_release/partitions.bin
-          cp .pio/build/gh_release/firmware.bin firmware.bin
-          cp .pio/build/gh_release/bootloader.bin bootloader.bin
-          cp .pio/build/gh_release/partitions.bin partitions.bin
-          test -s .pio/build/x4c_release/firmware.bin
+          for artifact in firmware.bin bootloader.bin partitions.bin; do
+            if [ ! -s ".pio/build/gh_release/${artifact}" ]; then
+              echo "Missing or empty gh_release artifact: ${artifact}"
+              exit 1
+            fi
+            cp ".pio/build/gh_release/${artifact}" "${artifact}"
+          done
+
+      - name: Upload gh_release build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-gh-release
+          path: |
+            firmware.bin
+            bootloader.bin
+            partitions.bin
+            pio.log
+          if-no-files-found: error
+
+  build-x4c-release:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Install PlatformIO Core
+        run: uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
+
+      - name: Apply release version
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = .*/version = ${RELEASE_VERSION}/" platformio.ini
+          grep -Fx "version = ${RELEASE_VERSION}" platformio.ini
+
+      - name: Build Yomuka (x4c_release)
+        run: |
+          set -euo pipefail
+          pio run -e x4c_release | tee pio-x4-classic.log
+          ls -la .pio/build/x4c_release
+
+          if [ ! -s ".pio/build/x4c_release/firmware.bin" ]; then
+            echo "Missing or empty x4c_release artifact: firmware.bin"
+            exit 1
+          fi
           cp .pio/build/x4c_release/firmware.bin firmware-x4-classic.bin
+
+      - name: Upload x4c_release build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-x4c-release
+          path: |
+            firmware-x4-classic.bin
+            pio-x4-classic.log
+          if-no-files-found: error
+
+  publish-release:
+    needs: [prepare, build-gh-release, build-x4c-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download gh_release build outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: build-gh-release
+          path: .
+
+      - name: Download x4c_release build outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: build-x4c-release
+          path: .
 
       - name: Verify release artifacts
         env:
-          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          test -s firmware.bin
-          test -s bootloader.bin
-          test -s partitions.bin
-          test -s firmware-x4-classic.bin
+          for artifact in firmware.bin bootloader.bin partitions.bin firmware-x4-classic.bin; do
+            if [ ! -s "${artifact}" ]; then
+              echo "Missing or empty release artifact: ${artifact}"
+              exit 1
+            fi
+          done
           grep -aFq "Yomuka" firmware.bin
+          grep -aFq "Yomuka" firmware-x4-classic.bin
           grep -aFq "${RELEASE_VERSION}" firmware.bin
           grep -aFq "${RELEASE_VERSION}" firmware-x4-classic.bin
           sha256sum firmware.bin bootloader.bin partitions.bin firmware-x4-classic.bin | tee SHA256SUMS.txt
 
           ram_line="$(grep -E "RAM:\s" -m1 pio.log || true)"
           flash_line="$(grep -E "Flash:\s" -m1 pio.log || true)"
+          x4c_ram_line="$(grep -E "RAM:\s" -m1 pio-x4-classic.log || true)"
+          x4c_flash_line="$(grep -E "Flash:\s" -m1 pio-x4-classic.log || true)"
           {
             echo "## CrossPoint Yomuka ${RELEASE_VERSION}"
-            if [ -n "${ram_line}" ]; then echo "- ${ram_line}"; fi
-            if [ -n "${flash_line}" ]; then echo "- ${flash_line}"; fi
+            if [ -n "${ram_line}" ]; then echo "- X3/X4 ${ram_line}"; fi
+            if [ -n "${flash_line}" ]; then echo "- X3/X4 ${flash_line}"; fi
+            if [ -n "${x4c_ram_line}" ]; then echo "- X4 Classic ${x4c_ram_line}"; fi
+            if [ -n "${x4c_flash_line}" ]; then echo "- X4 Classic ${x4c_flash_line}"; fi
             echo "- firmware.bin: $(stat --printf='%s' firmware.bin) bytes"
             echo "- firmware-x4-classic.bin: $(stat --printf='%s' firmware-x4-classic.bin) bytes"
             echo '```text'
@@ -99,7 +197,7 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Yomuka-${{ steps.release.outputs.version }}
+          name: Yomuka-${{ needs.prepare.outputs.version }}
           path: |
             bootloader.bin
             partitions.bin
@@ -110,7 +208,7 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          name: CrossPoint Yomuka ${{ steps.release.outputs.version }}
+          name: CrossPoint Yomuka ${{ needs.prepare.outputs.version }}
           files: |
             firmware.bin
             firmware-x4-classic.bin
@@ -121,7 +219,7 @@ jobs:
           # as a safe fallback for a tag without a matching note file.
           body_path: docs/releases/${{ github.ref_name }}.md
           body: |
-            ## CrossPoint Yomuka ${{ steps.release.outputs.version }}
+            ## CrossPoint Yomuka ${{ needs.prepare.outputs.version }}
 
             ### 配布ファイル
 
@@ -141,7 +239,7 @@ jobs:
 
             更新前に、必要な書籍、フォント、設定ファイルをバックアップしてください。
           generate_release_notes: true
-          prerelease: ${{ steps.release.outputs.prerelease }}
-          make_latest: ${{ steps.release.outputs.prerelease == 'false' }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          make_latest: ${{ needs.prepare.outputs.prerelease == 'false' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
