@@ -8,6 +8,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "PageRemote.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -29,6 +30,7 @@ std::vector<XtcReaderMenuActivity::MenuItem> XtcReaderMenuActivity::buildMenuIte
   items.push_back({MenuAction::GO_TO_PERCENT, StrId::STR_GO_TO_PERCENT});
   items.push_back({MenuAction::FORCE_REFRESH, StrId::STR_FORCE_REFRESH});
   items.push_back({MenuAction::SCREENSHOT, StrId::STR_SCREENSHOT_BUTTON});
+  if (PageRemote::showReaderToggle()) items.push_back({MenuAction::BLUETOOTH, StrId::STR_BLE_TURNER});
   items.push_back({MenuAction::GO_HOME, StrId::STR_GO_HOME_BUTTON});
   if (gpio.deviceIsX3()) {
     items.push_back({MenuAction::TILT_PAGE_TURN, StrId::STR_TILT_PAGE_TURN});
@@ -70,6 +72,14 @@ void XtcReaderMenuActivity::loop() {
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     const auto selectedAction = menuItems[selectedIndex].action;
+    if (selectedAction == MenuAction::BLUETOOTH) {
+      {
+        RenderLock lock(*this);
+        PageRemote::toggleFromReader();
+      }
+      requestUpdate();
+      return;
+    }
 
     if (selectedAction == MenuAction::TILT_PAGE_TURN) {
       SETTINGS.tiltPageTurn = !SETTINGS.tiltPageTurn;
@@ -152,6 +162,8 @@ void XtcReaderMenuActivity::render(RenderLock&&) {
 
 std::string XtcReaderMenuActivity::getMenuItemValue(const MenuAction action) const {
   switch (action) {
+    case MenuAction::BLUETOOTH:
+      return PageRemote::config.enabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
     case MenuAction::TILT_PAGE_TURN:
       return SETTINGS.tiltPageTurn ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
     default:

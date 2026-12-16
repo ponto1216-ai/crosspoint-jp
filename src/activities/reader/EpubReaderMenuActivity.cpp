@@ -9,6 +9,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "PageRemote.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -39,13 +40,16 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuI
   std::vector<MenuItem> items;
   switch (mode) {
     case MenuMode::Root:
-      items = {{MenuAction::OPEN_READING_POSITION, StrId::STR_READING_POSITION},
-               {MenuAction::OPEN_DISPLAY_LAYOUT, StrId::STR_BOOK_DISPLAY_SETTINGS},
-               {MenuAction::READER_SETTINGS, StrId::STR_READER_SETTINGS},
-               {MenuAction::OPEN_READING_BEHAVIOR, StrId::STR_READING_BEHAVIOR},
-               {MenuAction::OPEN_TOOLS, StrId::STR_READER_TOOLS},
-               {MenuAction::OPEN_BOOK_MANAGEMENT, StrId::STR_BOOK_CACHE},
-               {MenuAction::GO_HOME, StrId::STR_GO_HOME_BUTTON}};
+      items = {
+          {MenuAction::OPEN_READING_POSITION, StrId::STR_READING_POSITION},
+          {MenuAction::OPEN_DISPLAY_LAYOUT, StrId::STR_BOOK_DISPLAY_SETTINGS},
+          {MenuAction::READER_SETTINGS, StrId::STR_READER_SETTINGS},
+          {MenuAction::OPEN_READING_BEHAVIOR, StrId::STR_READING_BEHAVIOR},
+          {MenuAction::OPEN_TOOLS, StrId::STR_READER_TOOLS},
+          {MenuAction::OPEN_BOOK_MANAGEMENT, StrId::STR_BOOK_CACHE},
+      };
+      if (PageRemote::showReaderToggle()) items.push_back({MenuAction::BLUETOOTH, StrId::STR_BLE_TURNER});
+      items.push_back({MenuAction::GO_HOME, StrId::STR_GO_HOME_BUTTON});
       break;
     case MenuMode::ReadingPosition:
       items.push_back({MenuAction::SELECT_CHAPTER, StrId::STR_SELECT_CHAPTER});
@@ -142,6 +146,14 @@ void EpubReaderMenuActivity::loop() {
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     const auto selectedAction = menuItems[selectedIndex].action;
+    if (selectedAction == MenuAction::BLUETOOTH) {
+      {
+        RenderLock lock(*this);
+        PageRemote::toggleFromReader();
+      }
+      requestUpdate();
+      return;
+    }
     if (selectedAction == MenuAction::OPEN_READING_POSITION) {
       openMenuMode(MenuMode::ReadingPosition);
       return;
@@ -311,6 +323,8 @@ std::string EpubReaderMenuActivity::getMenuItemValue(const MenuAction action) co
                                                                          : std::string(tr(STR_STATE_OFF));
     case MenuAction::STYLE_INVERT_IMAGES:
       return SETTINGS.invertImages ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
+    case MenuAction::BLUETOOTH:
+      return PageRemote::config.enabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
     case MenuAction::TILT_PAGE_TURN:
       return SETTINGS.tiltPageTurn ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
     case MenuAction::STYLE_LINE_SPACING: {

@@ -381,7 +381,7 @@ static void resetSpiPins() {
 namespace PageRemote {
 static std::atomic<bool> fullSpeed{false};
 #if FREEINK_CAP_BLE_HID_HOST
-void save() { SETTINGS.saveToFile(); }
+bool save() { return SETTINGS.saveToFile(); }
 
 static bool releaseCaches() {
   RenderLock lock(RenderLock::TryLock::Now);

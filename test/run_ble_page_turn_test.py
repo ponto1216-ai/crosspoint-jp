@@ -21,10 +21,14 @@ xtc = (reader / "XtcReaderActivity.cpp").read_text(encoding="utf-8")
 xtc_keys = xtc[xtc.index("  const bool usePressForPageTurn"):xtc.index("  if (!prevTriggered && !nextTriggered)")]
 source = r"""
 #include <cassert>
+#define FREEINK_CAP_BLE_HID_HOST 1
 #include "PageRemote.h"
 struct {bool active=true; bool acceptsRemotePages() const {return active;}} activityManager;
 struct RenderLock {static inline bool busy=false; static bool peek(){return busy;}};
 namespace PageRemote {
+bool writable=true;
+int saves=0;
+bool save(){++saves;return writable;}
 """ + deliver + r"""
 }
 int epub(bool verticalMode, bool prevTriggered=false, bool nextTriggered=false){
@@ -53,6 +57,21 @@ int xtc(){
 int main(){
   using namespace PageRemote;
   using namespace bleturner;
+  assert(!showReaderToggle());
+  toggleFromReader();
+  assert(!config.enabled && !saves);
+  strcpy(config.peerAddr,"AA:BB:CC:DD:EE:FF");
+  config.remoteCount=1;
+  assert(showReaderToggle());
+  toggleFromReader();
+  assert(config.enabled && saves==1);
+  writable=false;
+  toggleFromReader();
+  assert(config.enabled && saves==2);
+  writable=true;
+  toggleFromReader();
+  assert(!config.enabled && saves==3 && config.remoteCount==1);
+  assert(!strcmp(config.peerAddr,"AA:BB:CC:DD:EE:FF"));
   assert(!deliver(Action::NextPage));
   painted=true;
   RenderLock::busy=true;
@@ -81,4 +100,4 @@ with tempfile.TemporaryDirectory() as temp:
     includes = ["-I" + str(root / p) for p in ("src", "lib/BlePageTurner/include", "lib/BleKeyboardHost/include")]
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", *includes, str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print("PASS: page input gating, one command per pass, EPUB vertical/horizontal, TXT and XTC")
+print("PASS: saved peer toggle, write failure, page input gating, one command per pass, EPUB vertical/horizontal, TXT and XTC")

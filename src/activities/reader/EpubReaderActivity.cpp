@@ -1131,6 +1131,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       requestUpdate();
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::BLUETOOTH:
     case EpubReaderMenuActivity::MenuAction::TILT_PAGE_TURN:
       // Toggled inline in menu; IMU sync handled in result callback.
       break;

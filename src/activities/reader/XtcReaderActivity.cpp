@@ -131,6 +131,7 @@ void XtcReaderActivity::loop() {
               onGoHome();
               return;
             }
+            case XtcReaderMenuActivity::MenuAction::BLUETOOTH:
             case XtcReaderMenuActivity::MenuAction::TILT_PAGE_TURN:
               break;
           }
