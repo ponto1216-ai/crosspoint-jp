@@ -139,8 +139,8 @@ XtcError XtcParser::readHeader() {
   // Check version
   // Currently, version 1.0 is the only valid version, however some generators are swapping the bytes around, so we
   // accept both 1.0 and 0.1 for compatibility
-  const bool validVersion = m_header.versionMajor == 1 && m_header.versionMinor == 0 ||
-                            m_header.versionMajor == 0 && m_header.versionMinor == 1;
+  const bool validVersion = (m_header.versionMajor == 1 && m_header.versionMinor == 0) ||
+                            (m_header.versionMajor == 0 && m_header.versionMinor == 1);
   if (!validVersion) {
     LOG_DBG("XTC", "Unsupported version: %u.%u", m_header.versionMajor, m_header.versionMinor);
     return XtcError::INVALID_VERSION;
@@ -249,6 +249,18 @@ XtcError XtcParser::readFirstPageInfo() {
   m_defaultHeight = entry.height;
 
   LOG_DBG("XTC", "Page table validated: %u pages, default %dx%d", m_header.pageCount, m_defaultWidth, m_defaultHeight);
+  // The pages decide the bit depth: some converters write a 1-bit container
+  // header ("XTC") around 2-bit pages ("XTH"), or the other way round.
+  uint32_t pageMagic = 0;
+  if (fileSize >= sizeof(pageMagic) && entry.dataOffset <= fileSize - sizeof(pageMagic) &&
+      m_file.seek(entry.dataOffset) &&
+      m_file.read(reinterpret_cast<uint8_t*>(&pageMagic), sizeof(pageMagic)) == sizeof(pageMagic)) {
+    const uint8_t pageDepth = pageMagic == XTH_MAGIC ? 2 : pageMagic == XTG_MAGIC ? 1 : 0;
+    if (pageDepth != 0 && pageDepth != m_bitDepth) {
+      LOG_INF("XTC", "Container says %u-bit, pages are %u-bit: following the pages", m_bitDepth, pageDepth);
+      m_bitDepth = pageDepth;
+    }
+  }
   return XtcError::OK;
 }
 

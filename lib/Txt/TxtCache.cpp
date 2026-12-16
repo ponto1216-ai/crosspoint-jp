@@ -7,7 +7,7 @@
 
 namespace {
 constexpr uint32_t CACHE_MAGIC = 0x48545854;  // "TXTH"
-constexpr uint8_t CACHE_VERSION = 1;
+constexpr uint8_t CACHE_VERSION = 2;
 constexpr size_t MARKER_SIZE = sizeof(CACHE_MAGIC) + sizeof(CACHE_VERSION) + sizeof(uint64_t) + sizeof(uint32_t);
 
 bool fingerprintSource(const std::string& path, const size_t expectedSize, uint64_t& fingerprint) {

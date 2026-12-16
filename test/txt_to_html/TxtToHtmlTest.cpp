@@ -55,6 +55,27 @@ int main() {
   }, output));
   assert(body(output.text) == "本文");
   assert(output.text.find("<title>日本&amp;&lt;&gt;</title>") != std::string::npos);
+  assert(output.text.find(TxtToHtml::cacheVersionTag("/日本&<>.TXT")) != std::string::npos);
+  assert(std::string(TxtToHtml::cacheVersionTag("note.MD")).find("yomuka-2") != std::string::npos);
+
+  // Repair invalid UTF-8 sequences for expat (Windows-1252, stray continuation,
+  // cut-off sequence, overlong form, surrogate, U+FFFE/U+FFFF, and EOF tail).
+  auto streamRaw = [](const std::string& raw) {
+    Output out;
+    assert(TxtToHtml::stream("test.txt", raw, out));
+    return body(out.text);
+  };
+  const std::string fffd = "\xEF\xBF\xBD";
+  assert(streamRaw("caf\xE9 \x80 \xE2\x82 x \xC0\xAF \xED\xA0\x80 \xEF\xBF\xBE \xEF\xBF\xBF \xE2\x82\xAC") ==
+         "caf" + fffd + " " + fffd + " " + fffd + " x " + fffd + fffd + " " + fffd + " " + fffd + " " + fffd +
+             " \xE2\x82\xAC");
+  assert(streamRaw("end \xE2\x82") == "end " + fffd);
+  // Sequence split across TxtToHtml's 1024-byte input buffer boundary (after 3-byte initial read).
+  const std::string splitRaw = std::string(1026, 'a') + "\xE2\x82\xAC";
+  assert(streamRaw(splitRaw) == std::string(1026, 'a') + "\xE2\x82\xAC");
+  // Valid UTF-8 in the 4 KB detection sample followed by invalid UTF-8 later in the file.
+  const std::string lateInvalid = std::string(4100, 'a') + "caf\xE9 end";
+  assert(convert(lateInvalid) == std::string(4100, 'a') + "caf" + fffd + " end");
 
   Output failed;
   assert(!TxtToHtml::stream("book.txt", nullptr, [](void*, uint8_t*, size_t) { return -1; }, failed));
