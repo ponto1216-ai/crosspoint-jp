@@ -134,8 +134,9 @@ TEST_F(RuntimeTest, SuccessfulStackWithoutReaderHeadroomIsRolledBack) {
   EXPECT_EQ(radio().endCalls, 1u);
   EXPECT_EQ(radio().lastEndTimeoutMs, 0u);
   EXPECT_FALSE(radio().running);
-  ASSERT_EQ(host().logs.size(), 1u);
-  EXPECT_NE(host().logs.front().find("post-init-headroom"), std::string::npos);
+  ASSERT_EQ(host().logs.size(), 2u);
+  EXPECT_NE(host().logs.front().find("INF HID begin heap free=81920 largest=32768"), std::string::npos);
+  EXPECT_NE(host().logs.back().find("ERR HID begin rolled back (post-init-headroom)"), std::string::npos);
 }
 
 TEST_F(RuntimeTest, ReaderHeadroomRollbackCanRemainPendingWithoutRestarting) {
@@ -158,6 +159,8 @@ TEST_F(RuntimeTest, ExactReaderBlockAfterStackStartIsAccepted) {
   EXPECT_TRUE(radio().running);
   EXPECT_EQ(radio().endCalls, 0u);
   EXPECT_TRUE(host().fullSpeed) << "a running radio keeps the CPU at full speed";
+  ASSERT_EQ(host().logs.size(), 2u);
+  EXPECT_NE(host().logs.back().find("INF HID begin kept free=40000 largest=32768"), std::string::npos);
 }
 
 TEST_F(RuntimeTest, RunningHostReturnsTrueWithoutRetryOrCacheChurn) {
