@@ -39,11 +39,12 @@ class Epub {
   std::vector<std::string> cssFiles;
   bool cssDiscoveryComplete = true;
 
-  bool findContentOpfFile(std::string* contentOpfFile) const;
-  bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true);
-  bool parseTocNcxFile() const;
-  bool parseTocNavFile() const;
-  void discoverCssFilesFromZip();
+  bool findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip = nullptr) const;
+  bool parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, bool writeSpineEntries = true,
+                       ZipFile* sharedZip = nullptr);
+  bool parseTocNcxFile(ZipFile* sharedZip = nullptr) const;
+  bool parseTocNavFile(ZipFile* sharedZip = nullptr) const;
+  void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
   void parseCssFiles() const;
 
  public:
