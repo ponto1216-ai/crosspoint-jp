@@ -1552,9 +1552,11 @@ void BleKeyboardHost::onLinkUp(const char* addr, const char* name, uint8_t type)
     }
   }
 
+  portENTER_CRITICAL(&g_mux);
   g_reconnectIdx = 0;
-  connecting_ = false;
   connected_ = true;
+  connecting_ = false;
+  portEXIT_CRITICAL(&g_mux);
 }
 
 void BleKeyboardHost::onLinkDown() {
@@ -1587,13 +1589,20 @@ void BleKeyboardHost::onLinkDown() {
 }
 
 void BleKeyboardHost::onConnectFailed(const char* reason) {
+  portENTER_CRITICAL(&g_mux);
   connected_ = false;
   connecting_ = false;
-  portENTER_CRITICAL(&g_mux);
   strncpy(connectFailure_, reason && reason[0] ? reason : "Connection failed", sizeof(connectFailure_) - 1);
   connectFailure_[sizeof(connectFailure_) - 1] = '\0';
   connectFailed_ = true;
   heldUsage_ = 0;
+  ringHead_ = 0;
+  ringTail_ = 0;
+  rawHead_ = 0;
+  rawTail_ = 0;
+  rawCode_ = 0;
+  rawReports_ = 0;
+  rawDropped_ = false;
   if (g_selectedAddr[0] || g_bondedArmed) g_lastReconnectMs = millis();  // the next attempt waits from the failure
   if (g_bondedArmed && g_failedAfterLink) {
     if (strncmp(g_failedAddr, g_targetAddr, sizeof(g_failedAddr)) == 0) {
@@ -1605,6 +1614,7 @@ void BleKeyboardHost::onConnectFailed(const char* reason) {
   }
   if (g_bondedArmed) clearCandidateLocked();
   portEXIT_CRITICAL(&g_mux);
+  rawRestCount_ = 0;
 }
 
 bool BleKeyboardHost::takeConnectFailure(char* out, size_t outLen) {

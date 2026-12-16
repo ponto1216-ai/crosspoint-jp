@@ -1900,40 +1900,44 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
             (unsigned)heapAfter.second, (unsigned)renderer.getBufferSize(), (unsigned)imagerenderbudget::EXTRA_BYTES,
             low);
     imagerenderdiag::mark("font-budget-after", released);
-    // The estimate cannot guarantee all chunks fit; preserve the existing
-    // checked allocation/failure path even when recovery cannot meet it.
-    bwStored = renderer.storeBwBuffer();
-    if (bwStored) {
-      renderer.clearScreen(0x00);
-      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-      page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
-      imagerenderdiag::mark("lsb-render-after");
-      renderer.copyGrayscaleLsbBuffers();
-      imagerenderdiag::mark("lsb-copy-after");
-      tGrayLsb = millis();
-
-      renderer.clearScreen(0x00);
-      renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-      page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
-      imagerenderdiag::mark("msb-render-after");
-      renderer.copyGrayscaleMsbBuffers();
-      imagerenderdiag::mark("msb-copy-after");
-      tGrayMsb = millis();
-
-      renderer.displayGrayBuffer();
-      imagerenderdiag::mark("gray-display-after");
-      tGrayDisplay = millis();
-      renderer.setRenderMode(GfxRenderer::BW);
-      renderer.restoreBwBuffer();
-      tBwRestore = millis();
-
-      // The grayscale image overlay can leave residual charge that a subsequent
-      // FAST_REFRESH text page does not clear.  Keep the normal image rendering
-      // path intact, but make the next ordinary page use the existing
-      // HALF_REFRESH cleanup path once (CrossPoint Reader #2226).
-      pagesUntilFullRefresh = 1;
+    if (!imagerenderbudget::canStoreBwBuffer(renderer.getBufferSize(), heapAfter.first, heapAfter.second)) {
+      LOG_INF("ERS", "Skipping illustration grayscale (low heap: free=%u maxAlloc=%u need=%u)",
+              (unsigned)heapAfter.first, (unsigned)heapAfter.second,
+              (unsigned)(renderer.getBufferSize() + imagerenderbudget::MIN_STORE_HEADROOM_BYTES));
     } else {
-      LOG_ERR("ERS", "Failed to store BW buffer for illustration grayscale");
+      bwStored = renderer.storeBwBuffer();
+      if (bwStored) {
+        renderer.clearScreen(0x00);
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+        page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
+        imagerenderdiag::mark("lsb-render-after");
+        renderer.copyGrayscaleLsbBuffers();
+        imagerenderdiag::mark("lsb-copy-after");
+        tGrayLsb = millis();
+
+        renderer.clearScreen(0x00);
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+        page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
+        imagerenderdiag::mark("msb-render-after");
+        renderer.copyGrayscaleMsbBuffers();
+        imagerenderdiag::mark("msb-copy-after");
+        tGrayMsb = millis();
+
+        renderer.displayGrayBuffer();
+        imagerenderdiag::mark("gray-display-after");
+        tGrayDisplay = millis();
+        renderer.setRenderMode(GfxRenderer::BW);
+        renderer.restoreBwBuffer();
+        tBwRestore = millis();
+
+        // The grayscale image overlay can leave residual charge that a subsequent
+        // FAST_REFRESH text page does not clear.  Keep the normal image rendering
+        // path intact, but make the next ordinary page use the existing
+        // HALF_REFRESH cleanup path once (CrossPoint Reader #2226).
+        pagesUntilFullRefresh = 1;
+      } else {
+        LOG_ERR("ERS", "Failed to store BW buffer for illustration grayscale");
+      }
     }
   }
 

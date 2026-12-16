@@ -59,6 +59,7 @@ struct Visit {
   bool attempted = false;
   bool reconnectArmed = false;
   bool manualConnect = false;
+  bool sawUnlinked = false;
   uint32_t retryAtMs = 0;
   uint8_t retries = 0;
 };
@@ -246,12 +247,21 @@ bool serveReader() {
   // Without a table the raw ring is only drained and the key path below decides.
   port::RawEdge raw;
   port::KeyPress key;
+  const bool wasLinked = router.linked;
   const bool linked = port::connected();
   router.follow(linked);
+  if (!linked && !router.chosen) {
+    // Keep reports arriving between HID subscribe() and onLinkUp() queued until the peer
+    // table is chosen; only discard stale queues when an existing link actually drops.
+    visit.sawUnlinked = true;
+    if (wasLinked) drainRemote();
+    return false;
+  }
   if (router.linked && !router.chosen) {
     // Edges queued while the book was not in front (the remote stays linked on Home) do not
     // belong to this page: an old press must not skip a chapter when the book opens.
-    drainRemote();
+    // Edges queued while waiting for a reconnect inside the reader belong to this page.
+    if (!visit.sawUnlinked) drainRemote();
     const Peer peer = port::linked();
     router.table = tableFor(config->remotes, config->remoteCount, peer.addr, peer.name);
     router.chosen = true;
@@ -422,6 +432,7 @@ bool tick(const Scene& s) {
     visit.attempted = false;
     visit.reconnectArmed = false;
     visit.manualConnect = false;
+    visit.sawUnlinked = false;
     router = Router();  // the settings screen may have changed the tables meanwhile
     visit.retryAtMs = 0;
     visit.retries = 0;

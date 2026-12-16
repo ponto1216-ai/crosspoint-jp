@@ -571,6 +571,49 @@ TEST_F(TickTest, ThreeButtonRemoteTapSkipsAChapterAndItsHoldFrameGoesBack) {
   EXPECT_EQ(host().delivered, (std::vector<Action>{Action::NextChapter, Action::PrevChapter}));
 }
 
+TEST_F(TickTest, FirstPressArrivingBeforeLinkUpTurnsPageOnceReaderReconnects) {
+  strcpy(config.peerAddr, "7d:de:5c:bd:ae:ca");
+  config.remoteCount = 1;
+  strcpy(config.remotes[0].addr, config.peerAddr);
+  config.remotes[0].count = 1;
+  config.remotes[0].bindings[0] = bleturner::makeBinding(0x030004, false, Action::NextPage);
+  running();
+  // Reader polls while disconnected and during HID subscribe() before onLinkUp().
+  pass(fake::reading());
+  edge(0x030004, true, 0x04);
+  radio().keys.push_back({0x04, 0, true});
+  EXPECT_FALSE(pass(fake::reading())) << "do not consume raw/key events before connected_ is true";
+  EXPECT_FALSE(radio().raw.empty());
+  EXPECT_FALSE(radio().keys.empty());
+
+  // Link finishes: the queued first press routes through the remote table instead of being dropped.
+  link("Page Remote");
+  EXPECT_TRUE(pass(fake::reading()));
+  EXPECT_EQ(host().delivered, (std::vector<Action>{Action::NextPage}));
+  EXPECT_TRUE(logged("raw 3:0=04 down -> next"));
+}
+
+TEST_F(TickTest, StalePressOnLinkDropIsDiscardedBeforeNextReconnect) {
+  strcpy(config.peerAddr, "7d:de:5c:bd:ae:ca");
+  config.remoteCount = 1;
+  strcpy(config.remotes[0].addr, config.peerAddr);
+  config.remotes[0].count = 1;
+  config.remotes[0].bindings[0] = bleturner::makeBinding(0x030004, false, Action::NextPage);
+  running();
+  link("Page Remote");
+  pass(fake::reading());
+
+  // Link drops with a stale event still queued: discard it on the drop pass.
+  radio().connected = false;
+  edge(0x030004, true, 0x04);
+  EXPECT_FALSE(pass(fake::reading()));
+  EXPECT_TRUE(radio().raw.empty());
+
+  link("Page Remote");
+  EXPECT_FALSE(pass(fake::reading()));
+  EXPECT_TRUE(host().delivered.empty());
+}
+
 TEST_F(TickTest, KeyPathWithoutATableTurnsOnPressesOnly) {
   running();
   link("Some Remote");
