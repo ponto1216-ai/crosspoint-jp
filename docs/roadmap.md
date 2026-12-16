@@ -1,8 +1,8 @@
 # CrossPoint Yomuka ロードマップ
 
-更新日: 2026-12-04。基準: v0.8.6リリース済み、v0.8.7公開準備中。
+更新日: 2026-12-16。基準: v0.8.7リリース済み、v0.9.0公開準備中。
 
-v0.8.7の変更と確認範囲は[リリースノート](releases/yomuka-v0.8.7.md)を参照してください。過去のv0.8.0作業経過は[作業一覧とリリース前確認](development/v0.8.0-work-status-ja.md)に残しています。
+v0.9.0の変更と確認範囲は[リリースノート](releases/yomuka-v0.9.0.md)を参照してください。過去のv0.8.0作業経過は[作業一覧とリリース前確認](development/v0.8.0-work-status-ja.md)に残しています。
 
 将来の候補を整理した文書であり、実装やリリース時期を保証するものではありません。[使い方](manual-ja.md)と[開発者ガイド](contributing/README.md)は別ページです。
 
@@ -32,7 +32,8 @@ v0.8.7の変更と確認範囲は[リリースノート](releases/yomuka-v0.8.7.
 | v0.8.4 | リリース済み | EPUB表示・禁則処理、SDフォントのメモリ改善。[リリースノート](releases/yomuka-v0.8.4.md) |
 | v0.8.5 | リリース済み | TXT読書処理の共通化、パーセント移動、旧読書位置・読了状態の移行。[リリースノート](releases/yomuka-v0.8.5.md) |
 | v0.8.6 | リリース済み | X4 Classic正式対応。[リリースノート](releases/yomuka-v0.8.6.md) |
-| v0.8.7 | 公開準備中 | 読書データ共有のクラッシュ修正、X3・旧X4・X4 Classicのスリープ復帰改善、Classicの読書メーター表示統一。[リリースノート](releases/yomuka-v0.8.7.md)。Bluetoothページターナーは別作業 |
+| v0.8.7 | リリース済み | 読書データ共有のクラッシュ修正、X3・旧X4・X4 Classicのスリープ復帰改善、Classicの読書メーター表示統一。[リリースノート](releases/yomuka-v0.8.7.md) |
+| v0.9.0 | 公開準備中 | Bluetoothページ送り（BLE HID）対応、CrossPoint 2.1.0由来の高速化・修正、Wi-Fi終了時のサイレント再起動。[リリースノート](releases/yomuka-v0.9.0.md) |
 
 ### v0.7.5で完了した作業と確認観点
 
