@@ -1,5 +1,7 @@
 #include "FontDownloadActivity.h"
 
+#include "SilentRestart.h"
+
 #include <ArduinoJson.h>
 #include <FontManager.h>
 #include <GfxRenderer.h>
@@ -86,10 +88,13 @@ void FontDownloadActivity::onEnter() {
 
 void FontDownloadActivity::onExit() {
   Activity::onExit();
-  WiFi.disconnect(false);
-  delay(100);
-  WiFi.mode(WIFI_OFF);
-  delay(100);
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    WiFi.disconnect(false);
+    delay(50);
+    silentRestartToSettings();
+    WiFi.mode(WIFI_OFF);
+    delay(50);
+  }
 
   // Reload font caches that were freed for TLS memory
   FontManager::getInstance().loadSettings();

@@ -43,6 +43,7 @@
 #include "OrientationHelper.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "SilentRestart.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
@@ -174,6 +175,45 @@ EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
 EpdFontFamily ui12FontFamily(&ui12RegularFont, &ui12BoldFont);
 
+// Definitions for SilentRestart.h. RTC_NOINIT survives ESP.restart() but not power loss.
+#ifndef SIMULATOR
+RTC_NOINIT_ATTR uint32_t silentRebootMagic;
+RTC_NOINIT_ATTR uint32_t silentRebootTarget;
+#else
+uint32_t silentRebootMagic = 0;
+uint32_t silentRebootTarget = 0;
+#endif
+constexpr uint32_t SILENT_REBOOT_MAGIC = 0xC1EAB007;
+constexpr uint32_t SILENT_REBOOT_TARGET_HOME = 0;
+constexpr uint32_t SILENT_REBOOT_TARGET_SETTINGS = 1;
+constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_SETTINGS;
+
+// Latched true once enterDeepSleep() commits to sleeping, before it tears down
+// the current activity. Wi-Fi activities call silentRestart() in onExit() to
+// clear heap fragmentation on the way out, but deep sleep resets the chip on
+// wake anyway; rebooting here would wake the device back up against sleep.
+static bool deepSleepInProgress = false;
+
+static void silentRestartTo(const uint32_t target, const char* targetName) {
+#ifdef SIMULATOR
+  (void)target;
+  (void)targetName;
+  return;
+#else
+  if (deepSleepInProgress) return;
+  silentRebootTarget = target;
+  silentRebootMagic = SILENT_REBOOT_MAGIC;
+  LOG_INF("MAIN", "Silent restart (target=%s)", targetName);
+  GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  delay(50);
+  ESP.restart();
+#endif
+}
+
+void silentRestart() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home"); }
+
+void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings"); }
+
 void waitForPowerRelease() {
   gpio.update();
   while (gpio.isPressed(HalGPIO::BTN_POWER)) {
@@ -271,6 +311,7 @@ void enterDeepSleep() {
   if (powerManager.gaugeCapacityPending()) return;
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   if (!bleturner::beforeSleep(2000)) return;
+  deepSleepInProgress = true;
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
   APP_STATE.saveToFile();
   appendPowerLog("SLEEP");
@@ -458,6 +499,18 @@ void setup() {
 
   resetSpiPins();
   HalSystem::begin();
+  // Read-and-clear so a panic later in setup() cannot loop into silent reboot.
+  // Require ESP_RST_SW so uninitialized RTC memory on cold boot is ignored.
+#ifndef SIMULATOR
+  const bool isSilentReboot = (esp_reset_reason() == ESP_RST_SW) && (silentRebootMagic == SILENT_REBOOT_MAGIC);
+#else
+  const bool isSilentReboot = false;
+#endif
+  const uint32_t silentTarget =
+      (isSilentReboot && silentRebootTarget <= SILENT_REBOOT_TARGET_MAX) ? silentRebootTarget : 0;
+  silentRebootMagic = 0;
+  silentRebootTarget = 0;
+
   gpio.begin();
   powerManager.begin();
   halRTC.begin();
@@ -495,24 +548,26 @@ void setup() {
 #if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
   X4cWakeTrace::record.classifiedWake = static_cast<int>(wakeupReason);
 #endif
-  const unsigned long settleStart = millis();
-  while (millis() - settleStart < 500) {
-    gpio.update();
-    delay(10);
-  }
-  const bool upHeld = gpio.isPressed(HalGPIO::BTN_UP);
-  const bool downHeld = gpio.isPressed(HalGPIO::BTN_DOWN);
-  if (gpio.deviceIsX3()) {
-    bootRecoveryButton = HalGPIO::BTN_UP;
-    bootRecoveryMode = wakeupReason == HalGPIO::WakeupReason::PowerButton && upHeld;
-  } else if (upHeld || downHeld) {
-    bootRecoveryButton = upHeld ? HalGPIO::BTN_UP : HalGPIO::BTN_DOWN;
-    bootRecoveryMode = true;
-  }
-  LOG_INF("MAIN", "Recovery input: wake=%d power=%d up=%d down=%d x3=%d", static_cast<int>(wakeupReason),
-          gpio.isPressed(HalGPIO::BTN_POWER) ? 1 : 0, upHeld ? 1 : 0, downHeld ? 1 : 0, gpio.deviceIsX3() ? 1 : 0);
-  if (bootRecoveryMode) {
-    LOG_INF("MAIN", "Boot recovery: POWER + side button");
+  if (!isSilentReboot) {
+    const unsigned long settleStart = millis();
+    while (millis() - settleStart < 500) {
+      gpio.update();
+      delay(10);
+    }
+    const bool upHeld = gpio.isPressed(HalGPIO::BTN_UP);
+    const bool downHeld = gpio.isPressed(HalGPIO::BTN_DOWN);
+    if (gpio.deviceIsX3()) {
+      bootRecoveryButton = HalGPIO::BTN_UP;
+      bootRecoveryMode = wakeupReason == HalGPIO::WakeupReason::PowerButton && upHeld;
+    } else if (upHeld || downHeld) {
+      bootRecoveryButton = upHeld ? HalGPIO::BTN_UP : HalGPIO::BTN_DOWN;
+      bootRecoveryMode = true;
+    }
+    LOG_INF("MAIN", "Recovery input: wake=%d power=%d up=%d down=%d x3=%d", static_cast<int>(wakeupReason),
+            gpio.isPressed(HalGPIO::BTN_POWER) ? 1 : 0, upHeld ? 1 : 0, downHeld ? 1 : 0, gpio.deviceIsX3() ? 1 : 0);
+    if (bootRecoveryMode) {
+      LOG_INF("MAIN", "Boot recovery: POWER + side button");
+    }
   }
 
   // SD Card Initialization
@@ -614,28 +669,30 @@ void setup() {
 #if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
   X4cWakeTrace::record.shortPressSetting = static_cast<int>(SETTINGS.shortPwrBtn);
 #endif
-  switch (wakeupReason) {
-    case HalGPIO::WakeupReason::PowerButton:
-      LOG_DBG("MAIN", "Verifying power button press duration");
+  if (!isSilentReboot) {
+    switch (wakeupReason) {
+      case HalGPIO::WakeupReason::PowerButton:
+        LOG_DBG("MAIN", "Verifying power button press duration");
 #ifdef SIMULATOR
-      gpio.verifyPowerButtonWakeup(SETTINGS.getPowerButtonDuration(),
-                                   SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
+        gpio.verifyPowerButtonWakeup(SETTINGS.getPowerButtonDuration(),
+                                     SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
 #else
-      gpio.verifyPowerButtonWakeup(SETTINGS.getPowerButtonDuration(),
-                                   SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP,
-                                   !SETTINGS.rtcEnabled || !halRTC.isAvailable());
+        gpio.verifyPowerButtonWakeup(SETTINGS.getPowerButtonDuration(),
+                                     SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP,
+                                     !SETTINGS.rtcEnabled || !halRTC.isAvailable());
 #endif
-      break;
-    case HalGPIO::WakeupReason::AfterUSBPower:
-      // If USB power caused a cold boot, go back to sleep
-      LOG_DBG("MAIN", "Wakeup reason: After USB Power");
-      powerManager.startDeepSleep(gpio, !SETTINGS.rtcEnabled || !halRTC.isAvailable());
-      break;
-    case HalGPIO::WakeupReason::AfterFlash:
-      // After flashing, just proceed to boot
-    case HalGPIO::WakeupReason::Other:
-    default:
-      break;
+        break;
+      case HalGPIO::WakeupReason::AfterUSBPower:
+        // If USB power caused a cold boot, go back to sleep
+        LOG_DBG("MAIN", "Wakeup reason: After USB Power");
+        powerManager.startDeepSleep(gpio, !SETTINGS.rtcEnabled || !halRTC.isAvailable());
+        break;
+      case HalGPIO::WakeupReason::AfterFlash:
+        // After flashing, just proceed to boot
+      case HalGPIO::WakeupReason::Other:
+      default:
+        break;
+    }
   }
 
   // First serial output only here to avoid timing inconsistencies for power button press duration verification
@@ -648,7 +705,9 @@ void setup() {
   return;
 #endif
 
-  if (BootScreenPolicy::showSplash(esp_reset_reason(), resumedFromFullPowerOff)) activityManager.goToBoot();
+  if (!isSilentReboot && BootScreenPolicy::showSplash(esp_reset_reason(), resumedFromFullPowerOff)) {
+    activityManager.goToBoot();
+  }
 
   APP_STATE.loadFromFile();
 
@@ -701,6 +760,11 @@ void setup() {
       if (HalSystem::isRebootFromPanic()) {
     // If we rebooted from a panic, go to crash report screen to show the panic info
     activityManager.goToCrashReport();
+  } else if (isSilentReboot && silentTarget == SILENT_REBOOT_TARGET_SETTINGS) {
+    activityManager.goToSettings();
+  } else if (isSilentReboot) {
+    // Land on Home rather than falling through to stale lastSleepFromReader state.
+    activityManager.goHome();
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
              mappedInputManager.isPressed(MappedInputManager::Button::Back) || APP_STATE.readerActivityLoadCount > 0) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, or reader activity
@@ -713,6 +777,15 @@ void setup() {
     APP_STATE.readerActivityLoadCount++;
     APP_STATE.saveToFile();
     activityManager.goToReader(path);
+  }
+
+  if (isSilentReboot) {
+    // Wait for the first paint before dispatching input, then absorb any
+    // still-held button so a lingering press doesn't trigger on Home/Settings.
+    activityManager.requestUpdateAndWait();
+    gpio.update();
+    delay(10);
+    gpio.update();
   }
 
   // Ensure we're not still holding the power button before leaving setup
