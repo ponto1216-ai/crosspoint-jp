@@ -11,6 +11,14 @@
 #pragma once
 #include <sdkconfig.h>
 
+// C3 (X3 and original X4): match CrossPoint 2.1.0's single-remote buffer
+// budgets. Override only NimBLE-Arduino's host pools, not the prebuilt
+// controller or its sdkconfig. The Arduino defaults allocate 24 of each.
+#if CONFIG_IDF_TARGET_ESP32C3 && defined(FREEINK_CAP_BLE_HID_HOST) && FREEINK_CAP_BLE_HID_HOST
+#define MYNEWT_VAL_MSYS_2_BLOCK_COUNT 12
+#define MYNEWT_VAL_BLE_TRANSPORT_ACL_FROM_LL_COUNT 8
+#endif
+
 #ifdef BOARD_HAS_PSRAM
 #undef CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL
 #define CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL 1

@@ -151,10 +151,7 @@ bool beginOwned() {
     return false;
   }
 
-#ifdef BLE_PAGE_TURNER_PROBE
-  // What the stack comes up in: the reader released its layout parser before this (yieldForRadio).
   say(false, "HID begin heap free=%zu largest=%zu\n", heap.freeBytes, heap.largestBlock);
-#endif
   // One attempt. Callers decide when a later one is allowed; there is no retry loop here.
   if (attemptCancelled.load(std::memory_order_acquire) || host->fileTransferActive() || !port::begin()) {
     heapTracker.inconclusive();
@@ -181,9 +178,7 @@ bool beginOwned() {
     port::end(0);
     return false;
   }
-#ifdef BLE_PAGE_TURNER_PROBE
   say(false, "HID begin kept free=%zu largest=%zu\n", after.freeBytes, after.largestBlock);
-#endif
   heapTracker.radioUp();
   return true;
 }
