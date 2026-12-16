@@ -432,6 +432,9 @@ static bool poll() {
   scene.pageShown = active && PageRemote::painted.load();
   scene.wifiOn = config.enabled && WiFi.getMode() != WIFI_MODE_NULL;
   scene.localKey = gpio.wasAnyReleased();
+  // Only X3 needs the 3072-byte ble-start stack back. Keep normal starts asynchronous.
+  scene.retryOnLoop = scene.pageShown && config.enabled && gpio.deviceIsX3() && !scene.wifiOn && !scene.localKey &&
+                      !gpio.wasAnyPressed() && !RenderLock::peek();
   if (active && config.enabled && scene.localKey && bleturner::status().idleStopped) bleturner::requestConnect();
   return bleturner::tick(scene);
 #else

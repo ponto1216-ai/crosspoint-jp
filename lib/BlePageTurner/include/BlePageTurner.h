@@ -142,8 +142,9 @@ struct Scene {
   bool bookIndexing;  // the book still builds its index in the background
   bool storageBusy;   // USB drive or file transfer owns the card
   bool wifiOn;
-  bool sleeping;  // on the way to sleep
-  bool localKey;  // a page key (or touch) of the device was released this pass
+  bool sleeping;             // on the way to sleep
+  bool localKey;             // a page key (or touch) of the device was released this pass
+  bool retryOnLoop = false;  // Host can lend its existing loop stack for a low-memory reader retry.
 };
 
 void begin(const Host& host, Config& config);

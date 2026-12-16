@@ -116,6 +116,66 @@ TEST_F(TickTest, BookNotReadyToYieldIsAskedAgainNextPass) {
   EXPECT_EQ(host().yields, 2u) << "a running radio does not ask the book again";
 }
 
+TEST_F(TickTest, X3RetryUsesLoopStackAndArmsSavedPeerOnlyAfterHeapCheck) {
+  auto s = fake::reading();
+  s.retryOnLoop = true;
+  host().heap = {95824, 53236};
+  radio().changeHeapOnBegin = true;
+  radio().heapAfterBegin = {36856, 32756};  // Free2, after returning to the EPUB.
+  pass(s);
+  ASSERT_EQ(radio().creates, 1u);
+  ASSERT_FALSE(radio().running);
+  ASSERT_EQ(radio().armCalls, 0u);
+  pass(s);
+  radio().now += 5000;
+  radio().heapAfterBegin = {39928, 32768};  // The exact minimum is enough.
+  pass(s);
+  EXPECT_EQ(radio().creates, 1u);
+  EXPECT_EQ(radio().beginCalls, 2u);
+  EXPECT_TRUE(logged("heap retry on loop"));
+  EXPECT_TRUE(radio().running);
+  EXPECT_FALSE(bleturner::status().readerDeferred);
+  EXPECT_EQ(radio().armCalls, 1u);
+  EXPECT_EQ(radio().armedAddr, config.peerAddr);
+}
+
+TEST_F(TickTest, X3RetryRejectsShortBlockAndStopsAtRetryLimit) {
+  auto s = fake::reading();
+  s.retryOnLoop = true;
+  radio().changeHeapOnBegin = true;
+  radio().heapAfterBegin = {36808, 32756};
+  pass(s);
+  for (int i = 0; i < 10; ++i) {
+    pass(s);
+    radio().now += 5000;
+    pass(s);
+  }
+  EXPECT_EQ(radio().creates, 1u);
+  EXPECT_EQ(radio().beginCalls, 7u);
+  EXPECT_EQ(radio().endCalls, 7u);
+  EXPECT_EQ(radio().armCalls, 0u);
+  EXPECT_FALSE(radio().running);
+  EXPECT_FALSE(host().fullSpeed);
+}
+
+TEST_F(TickTest, X3LoopRetryNeverWaitsForBusyRenderer) {
+  auto s = fake::reading();
+  s.retryOnLoop = true;
+  host().heap = {65535, 32768};
+  pass(s);
+  pass(s);
+  host().renderBusy = true;
+  radio().onSleep = [] {
+    host().renderBusy = false;
+    FAIL() << "blocked on the renderer";
+  };
+  radio().now += 5000;
+  pass(s);
+  EXPECT_TRUE(bleturner::status().readerDeferred);
+  EXPECT_EQ(radio().beginCalls, 0u);
+  EXPECT_FALSE(host().fullSpeed);
+}
+
 TEST_F(TickTest, MemoryRefusalRetriesEveryFiveSecondsAtMostSixTimes) {
   host().heap = {65535, 32768};
   pass(fake::reading());

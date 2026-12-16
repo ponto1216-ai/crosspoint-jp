@@ -124,10 +124,11 @@ void logSkipped(const char* reason, const Heap& heap) {
   }
 }
 
-bool beginOwned() {
+bool beginOwned(const bool waitForRender = true) {
   if (attemptCancelled.load(std::memory_order_acquire) || port::stopping()) return false;
   if (port::running()) return true;
 
+  startRefusal.store(Why::Ok, std::memory_order_relaxed);
   const Heap before = host->heap();
   if (radioVerdict(heapInputs(Phase::BeforeStart, before, host->fileTransferActive())) == Why::StorageBusy) {
     logSkipped("filetransfer-active", before);
@@ -138,6 +139,8 @@ bool beginOwned() {
   // under its render lock. Only the release holds that lock, never the stack start, so a
   // paint in flight is not starved by radio init.
   while (!host->releaseCaches()) {
+    // The loop must keep servicing input if the renderer took the lock between the scene check and this attempt.
+    if (!waitForRender) return false;
     if (attemptCancelled.load(std::memory_order_acquire) || buildWaiting.load(std::memory_order_acquire)) return false;
     port::sleepMs(10);
   }
@@ -191,7 +194,7 @@ void finishAttempt(const bool started, const bool reportReaderFailure) {
   attemptInFlight.store(false, std::memory_order_release);
 }
 
-bool startSync() {
+bool startSync(const bool readerRetry = false) {
   startFromHome.store(false, std::memory_order_relaxed);
   radioIdleStopped.store(false, std::memory_order_relaxed);
   readerStartDeferred.store(false, std::memory_order_relaxed);
@@ -199,8 +202,8 @@ bool startSync() {
   if (!attemptInFlight.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return false;
   attemptCancelled.store(false, std::memory_order_release);
   host->holdFullSpeed(true);
-  const bool started = beginOwned();
-  finishAttempt(started, false);
+  const bool started = beginOwned(!readerRetry);
+  finishAttempt(started, readerRetry);
   return started;
 }
 
@@ -482,7 +485,14 @@ bool tick(const Scene& s) {
       visit.attempted = true;
       if (!port::running()) {
         startFromHome.store(home, std::memory_order_relaxed);
-        const bool started = detail::startAsync();
+        // A worker still owns its task stack during the post-init heap check. X3 can miss the
+        // inflate window by 12 bytes at this point. Retry from the existing loop stack without
+        // weakening either memory check or changing the initial start and other boards.
+        const auto refusal = startRefusal.load(std::memory_order_relaxed);
+        const bool loopRetry =
+            reader && s.retryOnLoop && visit.retries > 0 && (refusal == Why::HeapInPieces || refusal == Why::HeapLow);
+        if (loopRetry) say(false, "Reader BLE heap retry on loop (no start task)\n");
+        const bool started = loopRetry ? startSync(true) : detail::startAsync();
         if (!started) readerStartDeferred.store(true, std::memory_order_relaxed);
         if (started) {
           say(false, "Reader BLE start requested\n");

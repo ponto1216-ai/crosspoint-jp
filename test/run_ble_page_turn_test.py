@@ -11,6 +11,9 @@ main = (root / "src/main.cpp").read_text(encoding="utf-8")
 deliver = main[main.index("static bool deliver(bleturner::Action"):main.index("static void begin() {", main.index("static bool deliver(bleturner::Action"))]
 
 
+poll = main[main.index("static bool poll() {", main.index("namespace PageRemote {")):main.index("}  // namespace PageRemote")]
+
+
 def adapter(book):
     source = (reader / (book + "ReaderActivity.cpp")).read_text(encoding="utf-8")
     start = source.index("  if (PageRemote::turn &&")
@@ -25,11 +28,24 @@ source = r"""
 #include "PageRemote.h"
 struct {bool active=true; bool acceptsRemotePages() const {return active;}} activityManager;
 struct RenderLock {static inline bool busy=false; static bool peek(){return busy;}};
+struct {
+  bool x3=false, pressed=false, released=false;
+  bool deviceIsX3() const {return x3;}
+  bool wasAnyPressed() const {return pressed;}
+  bool wasAnyReleased() const {return released;}
+} gpio;
+constexpr int WIFI_MODE_NULL=0;
+struct {int mode=0; int getMode() const {return mode;}} WiFi;
+namespace bleturner {
+bool tick(const Scene& s){return s.retryOnLoop;}
+Status status(){return {};}
+void requestConnect(){}
+}
 namespace PageRemote {
 bool writable=true;
 int saves=0;
 bool save(){++saves;return writable;}
-""" + deliver + r"""
+""" + deliver + poll + r"""
 }
 int epub(bool verticalMode, bool prevTriggered=false, bool nextTriggered=false){
 """ + adapter("Epub") + r"""
@@ -84,6 +100,16 @@ int main(){
   assert(!deliver(pageActionFor(config,kUsageRight,0)));
   assert(!epub(true) && !epub(false) && !txt() && !xtc());
   config.enabled=1;
+  assert(!PageRemote::poll()); // X4 and Classic
+  gpio.x3=true;
+  assert(PageRemote::poll());
+  RenderLock::busy=true; assert(!PageRemote::poll()); RenderLock::busy=false;
+  gpio.pressed=true; assert(!PageRemote::poll()); gpio.pressed=false;
+  gpio.released=true; assert(!PageRemote::poll()); gpio.released=false;
+  WiFi.mode=1; assert(!PageRemote::poll()); WiFi.mode=0;
+  painted=false; assert(!PageRemote::poll()); painted=true;
+  activityManager.active=false; assert(!PageRemote::poll()); activityManager.active=true;
+  config.enabled=0; assert(!PageRemote::poll()); config.enabled=1;
   for(int dir : {-1,1}){
     turn=0;
     assert(deliver(pageActionFor(config,dir>0 ? kUsagePageDown : kUsagePageUp,0)));
@@ -100,4 +126,4 @@ with tempfile.TemporaryDirectory() as temp:
     includes = ["-I" + str(root / p) for p in ("src", "lib/BlePageTurner/include", "lib/BleKeyboardHost/include")]
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", *includes, str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print("PASS: saved peer toggle, write failure, page input gating, one command per pass, EPUB vertical/horizontal, TXT and XTC")
+print("PASS: X3 retry gating, saved peer toggle, write failure, page input gating, one command per pass, EPUB vertical/horizontal, TXT and XTC")
