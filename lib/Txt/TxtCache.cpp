@@ -1,9 +1,10 @@
-#include "Txt.h"
-
 #include <Arduino.h>
 #include <FsHelpers.h>
 #include <Logging.h>
+
 #include <algorithm>
+
+#include "Txt.h"
 
 namespace {
 constexpr uint32_t CACHE_MAGIC = 0x48545854;  // "TXTH"
@@ -40,14 +41,13 @@ bool cacheMatches(const std::string& path, const uint64_t sourceFingerprint) {
       marker.read(&version, sizeof(version)) != sizeof(version) ||
       marker.read(&fingerprint, sizeof(fingerprint)) != sizeof(fingerprint) ||
       marker.read(&htmlSize, sizeof(htmlSize)) != sizeof(htmlSize) || magic != CACHE_MAGIC ||
-      version != CACHE_VERSION || fingerprint != sourceFingerprint || htmlSize == 0) return false;
+      version != CACHE_VERSION || fingerprint != sourceFingerprint || htmlSize == 0)
+    return false;
   FsFile html;
   return Storage.openFileForRead("TXT", path + "/text.xhtml", html) && html.size() == htmlSize;
 }
 
-bool removeIfPresent(const std::string& path) {
-  return !Storage.exists(path.c_str()) || Storage.remove(path.c_str());
-}
+bool removeIfPresent(const std::string& path) { return !Storage.exists(path.c_str()) || Storage.remove(path.c_str()); }
 }  // namespace
 
 bool Txt::isTextFile(const std::string_view path) {
@@ -77,8 +77,8 @@ bool Txt::prepareHtmlCache(const std::string& readerCachePath, const bool buildI
   success = success && output.getError() == 0 && htmlSize > 0 && htmlSize <= UINT32_MAX;
   success = output.close() && success;
   uint64_t completedFingerprint = 0;
-  success = success && fingerprintSource(filepath, fileSize, completedFingerprint) &&
-            completedFingerprint == fingerprint;
+  success =
+      success && fingerprintSource(filepath, fileSize, completedFingerprint) && completedFingerprint == fingerprint;
   if (!success) {
     Storage.remove(htmlTmp.c_str());
     LOG_ERR("TXT", "XHTML conversion failed or source changed: %s", filepath.c_str());
@@ -89,9 +89,9 @@ bool Txt::prepareHtmlCache(const std::string& readerCachePath, const bool buildI
   if (!removeIfPresent(markerPath)) return false;
   const std::string sections = readerCachePath + "/sections";
   if (Storage.exists(sections.c_str()) && !Storage.removeDir(sections.c_str())) return false;
-  if (!removeIfPresent(readerCachePath + "/book.bin") ||
-      !removeIfPresent(readerCachePath + "/.full_cache_complete") ||
-      !removeIfPresent(htmlPath) || !Storage.rename(htmlTmp.c_str(), htmlPath.c_str())) return false;
+  if (!removeIfPresent(readerCachePath + "/book.bin") || !removeIfPresent(readerCachePath + "/.full_cache_complete") ||
+      !removeIfPresent(htmlPath) || !Storage.rename(htmlTmp.c_str(), htmlPath.c_str()))
+    return false;
 
   FsFile marker;
   if (!Storage.openFileForWrite("TXT", markerTmp, marker)) return false;

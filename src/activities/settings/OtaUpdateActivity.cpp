@@ -1,12 +1,11 @@
 #include "OtaUpdateActivity.h"
 
-#include "SilentRestart.h"
-
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <WiFi.h>
 
 #include "MappedInputManager.h"
+#include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"

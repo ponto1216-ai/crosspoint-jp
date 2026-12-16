@@ -2,11 +2,10 @@
 #include <HalStorage.h>
 
 #include <deque>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <functional>
-#include <string_view>
 
 class ZipFile {
  public:

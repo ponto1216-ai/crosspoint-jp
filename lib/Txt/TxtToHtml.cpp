@@ -3,15 +3,15 @@
 // Adapted from CrossPoint Reader #3704 (9c103c87f), under the MIT license.
 #include <FsHelpers.h>
 #include <Logging.h>
-#include <memory>
-#include <new>
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <new>
 
 const char* TxtToHtml::cacheVersionTag(std::string_view filename) {
   return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: yomuka-2 -->"
-                                                 : "<!-- TXT_CACHE_VERSION: yomuka-2 -->";
+                                                   : "<!-- TXT_CACHE_VERSION: yomuka-2 -->";
 }
 
 bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)(void* ctx, uint8_t* buf, size_t size),

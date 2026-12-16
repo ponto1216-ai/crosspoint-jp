@@ -1,7 +1,5 @@
 #include "CalibreConnectActivity.h"
 
-#include "SilentRestart.h"
-
 #include <ESPmDNS.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
@@ -9,6 +7,7 @@
 #include <WiFi.h>
 
 #include "MappedInputManager.h"
+#include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "components/UiLayout.h"

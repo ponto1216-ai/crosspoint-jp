@@ -81,7 +81,6 @@ XtcError XtcParser::open(const char* filepath) {
     return m_lastError;
   }
 
-
   // Older XTC files start the page table at 0x30, so they do not have the later
   // chapterOffset field. Only enable chapters when the full header area exists.
   m_hasChapters = (m_header.hasChapters == 1 && m_header.pageTableOffset >= sizeof(XtcHeader));
@@ -226,7 +225,7 @@ XtcError XtcParser::readFirstPageInfo() {
   const uint64_t pageTableSize = static_cast<uint64_t>(m_header.pageCount) * sizeof(PageTableEntry);
 
   if (m_header.pageTableOffset < XTC_MIN_HEADER_SIZE || m_header.pageTableOffset > fileSize ||
-     pageTableSize > fileSize - m_header.pageTableOffset) {
+      pageTableSize > fileSize - m_header.pageTableOffset) {
     LOG_DBG("XTC", "Page table exceeds file bounds");
     return XtcError::CORRUPTED_HEADER;
   }

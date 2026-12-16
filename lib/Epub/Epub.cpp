@@ -5,8 +5,9 @@
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
 #include <PngToBmpConverter.h>
-#include <ZipFile.h>
 #include <Txt.h>
+#include <ZipFile.h>
+
 #include <new>
 
 #include "Epub/parsers/ContainerParser.h"
@@ -271,8 +272,8 @@ bool Epub::findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip) c
 
   // Get file size without loading it all into heap
   if (sharedZip) sharedZip->restartMemberSearch();
-  const bool sizeFound =
-      sharedZip ? sharedZip->getInflatedFileSize(containerPath, &containerSize) : getItemSize(containerPath, &containerSize);
+  const bool sizeFound = sharedZip ? sharedZip->getInflatedFileSize(containerPath, &containerSize)
+                                   : getItemSize(containerPath, &containerSize);
   if (!sizeFound) {
     LOG_ERR("EBP", "Could not find or size META-INF/container.xml");
     return false;
@@ -1085,8 +1086,7 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
 
   const std::string path = FsHelpers::normalisePath(itemHref);
   if (isPlainText()) {
-    return path == "content.html" &&
-           Storage.readFileToStream((cachePath + "/text.xhtml").c_str(), out, chunkSize);
+    return path == "content.html" && Storage.readFileToStream((cachePath + "/text.xhtml").c_str(), out, chunkSize);
   }
   return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize);
 }
@@ -1095,8 +1095,8 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
   const std::string path = FsHelpers::normalisePath(itemHref);
   if (isPlainText()) {
     FsFile html;
-    if (!size || path != "content.html" ||
-        !Storage.openFileForRead("TXT", cachePath + "/text.xhtml", html)) return false;
+    if (!size || path != "content.html" || !Storage.openFileForRead("TXT", cachePath + "/text.xhtml", html))
+      return false;
     *size = html.size();
     return true;
   }
@@ -1119,7 +1119,8 @@ bool Epub::loadPlainText(const bool buildIfMissing) {
 
   size_t htmlSize = 0;
   if (!getItemSize("content.html", &htmlSize) || !bookMetadataCache->beginWrite() ||
-      !bookMetadataCache->beginContentOpfPass()) return false;
+      !bookMetadataCache->beginContentOpfPass())
+    return false;
   bookMetadataCache->createSpineEntry("content.html");
   if (!bookMetadataCache->endContentOpfPass() || !bookMetadataCache->beginTocPass()) return false;
   std::string title = text.getTitle();

@@ -1,5 +1,6 @@
 #include <Txt.h>
 #include <TxtToHtml.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -45,14 +46,20 @@ int main() {
   assert(convert(std::string(100000, 'a')) == std::string(100000, 'a'));
 
   // A streaming reader may split the BOM into single-byte chunks.
-  struct Reader { std::string text; size_t position = 0; } reader{"\xef\xbb\xbf本文"};
+  struct Reader {
+    std::string text;
+    size_t position = 0;
+  } reader{"\xef\xbb\xbf本文"};
   Output output;
-  assert(TxtToHtml::stream("/日本&<>.TXT", &reader, [](void* context, uint8_t* bytes, size_t) {
-    auto& source = *static_cast<Reader*>(context);
-    if (source.position == source.text.size()) return 0;
-    *bytes = source.text[source.position++];
-    return 1;
-  }, output));
+  assert(TxtToHtml::stream(
+      "/日本&<>.TXT", &reader,
+      [](void* context, uint8_t* bytes, size_t) {
+        auto& source = *static_cast<Reader*>(context);
+        if (source.position == source.text.size()) return 0;
+        *bytes = source.text[source.position++];
+        return 1;
+      },
+      output));
   assert(body(output.text) == "本文");
   assert(output.text.find("<title>日本&amp;&lt;&gt;</title>") != std::string::npos);
   assert(output.text.find(TxtToHtml::cacheVersionTag("/日本&<>.TXT")) != std::string::npos);
@@ -84,11 +91,17 @@ int main() {
   assert(!TxtToHtml::stream("book.txt", "content", full));
   reader.position = 0;
   Output interrupted;
-  assert(!TxtToHtml::stream("book.txt", &reader, [](void* context, uint8_t* bytes, size_t size) {
-    auto& source = *static_cast<Reader*>(context);
-    if (source.position++ == 0) { std::memset(bytes, 'a', size); return static_cast<int>(size); }
-    return -1;
-  }, interrupted));
+  assert(!TxtToHtml::stream(
+      "book.txt", &reader,
+      [](void* context, uint8_t* bytes, size_t size) {
+        auto& source = *static_cast<Reader*>(context);
+        if (source.position++ == 0) {
+          std::memset(bytes, 'a', size);
+          return static_cast<int>(size);
+        }
+        return -1;
+      },
+      interrupted));
   Storage.files["/broken.txt"] = std::string(10000, 'x');
   failReadAt = 0;
   Txt brokenSample("/broken.txt", "/cache");

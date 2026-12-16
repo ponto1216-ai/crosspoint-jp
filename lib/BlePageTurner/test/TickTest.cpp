@@ -531,6 +531,30 @@ TEST_F(TickTest, PairedRemoteBecomesTheChosenOneOnceItLinks) {
   EXPECT_FALSE(bleturner::service()) << "saved once";
 }
 
+TEST_F(TickTest, BondedReconnectAdoptsRemoteWhenChoiceIsEmpty) {
+  config.peerAddr[0] = '\0';
+  config.peerName[0] = '\0';
+  radio().connected = true;
+  radio().addr = "11:22:33:44:55:66";
+  radio().name = "Free3-R";
+  EXPECT_TRUE(bleturner::service()) << "adopts already-bonded peer when SD settings have no peerAddr";
+  EXPECT_STREQ(config.peerAddr, "11:22:33:44:55:66");
+  EXPECT_STREQ(config.peerName, "Free3-R");
+  EXPECT_FALSE(bleturner::service()) << "saved once";
+}
+
+TEST_F(TickTest, PairingAdoptsResolvedIdentityAddress) {
+  config.peerAddr[0] = '\0';
+  EXPECT_TRUE(bleturner::pair("55:66:77:88:99:aa", "Free3-R"));
+  radio().connected = true;
+  radio().addr = "11:22:33:44:55:66";  // resolved identity address differs from scanned RPA
+  radio().name = "";
+  EXPECT_TRUE(bleturner::service());
+  EXPECT_STREQ(config.peerAddr, "11:22:33:44:55:66");
+  EXPECT_STREQ(config.peerName, "Free3-R");
+  EXPECT_FALSE(bleturner::service()) << "saved once";
+}
+
 // v1.0.50 saved the choice before a pairing completed. A choice left on a remote that never bonded
 // cannot link again: the bonded remote that does link turns pages instead of being dropped.
 TEST_F(TickTest, AChoiceThatIsNotBondedDoesNotBlockTheLinkedRemote) {

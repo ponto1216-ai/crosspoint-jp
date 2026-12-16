@@ -1,7 +1,5 @@
 #include "FontDownloadActivity.h"
 
-#include "SilentRestart.h"
-
 #include <ArduinoJson.h>
 #include <FontManager.h>
 #include <GfxRenderer.h>
@@ -16,6 +14,7 @@
 
 #include "MappedInputManager.h"
 #include "SdCardFontGlobals.h"
+#include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "components/UiLayout.h"

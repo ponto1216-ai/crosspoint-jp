@@ -672,12 +672,23 @@ bool switchOff() {
 
 bool service() {
   port::poll();
-  if (pairing.addr[0] == '\0' || !port::connected() ||
-      strncmp(port::linked().addr, pairing.addr, sizeof(pairing.addr)) != 0) {
+  if (!port::connected()) return false;
+  const Peer peer = port::linked();
+  if (peer.addr == nullptr || peer.addr[0] == '\0') return false;
+  const bool completingPair = pairing.addr[0] != '\0';
+  const bool adoptingUnchosen = config->peerAddr[0] == '\0';
+  if (!completingPair && !adoptingUnchosen) return false;
+  // When switching away from an already-chosen remote, wait for the requested
+  // peer (or an identity address that differs from the old choice, for RPAs).
+  if (completingPair && strncmp(peer.addr, pairing.addr, sizeof(pairing.addr)) != 0 &&
+      strncmp(peer.addr, config->peerAddr, sizeof(config->peerAddr)) == 0) {
     return false;
   }
-  memcpy(config->peerAddr, pairing.addr, sizeof(config->peerAddr));
-  memcpy(config->peerName, pairing.name, sizeof(config->peerName));
+  const char* name = (peer.name && peer.name[0] != '\0') ? peer.name : pairing.name;
+  strncpy(config->peerAddr, peer.addr, sizeof(config->peerAddr) - 1);
+  config->peerAddr[sizeof(config->peerAddr) - 1] = '\0';
+  strncpy(config->peerName, name ? name : "", sizeof(config->peerName) - 1);
+  config->peerName[sizeof(config->peerName) - 1] = '\0';
   pairing = Pairing{};
   return true;
 }

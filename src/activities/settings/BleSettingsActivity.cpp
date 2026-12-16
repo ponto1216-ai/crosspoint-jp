@@ -5,6 +5,7 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 
 #include "I18nKeys.h"
@@ -147,6 +148,17 @@ void BleSettingsActivity::loop() {
   if (PageRemote::config.enabled && bleturner::service()) {
     selectedIndex = 0;
     PageRemote::save();
+  }
+  if (PageRemote::config.enabled && PageRemote::config.peerAddr[0] == '\0' && bleturner::status().running &&
+      !bleturner::status().connecting && !bleturner::status().scanning && bleturner::bondCount() == 1) {
+    const auto bonded = bleturner::bond(0);
+    if (bonded.addr && bonded.addr[0] != '\0') {
+      strncpy(PageRemote::config.peerAddr, bonded.addr, sizeof(PageRemote::config.peerAddr) - 1);
+      PageRemote::config.peerAddr[sizeof(PageRemote::config.peerAddr) - 1] = '\0';
+      strncpy(PageRemote::config.peerName, bonded.name ? bonded.name : "", sizeof(PageRemote::config.peerName) - 1);
+      PageRemote::config.peerName[sizeof(PageRemote::config.peerName) - 1] = '\0';
+      PageRemote::save();
+    }
   }
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     if (learning != bleturner::Action::None) {
