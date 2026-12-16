@@ -12,6 +12,7 @@
 
 #include "MappedInputManager.h"
 #include "NetworkModeSelectionActivity.h"
+#include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
 #include "activities/network/CalibreConnectActivity.h"
 #include "components/UITheme.h"
@@ -123,33 +124,21 @@ void CrossPointWebServerActivity::onExit() {
   // Brief wait for LWIP stack to flush pending packets
   delay(50);
 
-  // Disconnect WiFi gracefully
-  if (isApMode) {
-    LOG_DBG("WEBACT", "Stopping WiFi AP...");
-    WiFi.softAPdisconnect(true);
-  } else {
-    LOG_DBG("WEBACT", "Disconnecting WiFi (graceful)...");
-    WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
-  }
-  delay(30);  // Allow disconnect frame to be sent
-
-  LOG_DBG("WEBACT", "Setting WiFi mode OFF...");
-  WiFi.mode(WIFI_OFF);
-  delay(30);  // Allow WiFi hardware to power down
-
-  // The Web UI can leave the Wi-Fi heap briefly fragmented after a browser
-  // conversion/download. Release rebuildable font data as well, then give the
-  // network task a bounded chance to return the 32KB contiguous buffer needed
-  // when the user immediately opens the generated EPUB.
-  if (auto* fcm = renderer.getFontCacheManager()) {
-    fcm->releaseSdFontCaches();
-    fcm->releaseSdFontVerticalGlyphs();
-  }
-  constexpr uint32_t READER_HEAP_RECOVERY_WAIT_MS = 500;
-  constexpr uint32_t READER_MIN_CONTIGUOUS_HEAP = 32 * 1024;
-  const uint32_t heapRecoveryDeadline = millis() + READER_HEAP_RECOVERY_WAIT_MS;
-  while (ESP.getMaxAllocHeap() < READER_MIN_CONTIGUOUS_HEAP && millis() < heapRecoveryDeadline) {
-    delay(20);
+  // Skip reboot if WiFi was never activated (e.g. user backed out of mode selection).
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    if (isApMode) {
+      LOG_DBG("WEBACT", "Stopping WiFi AP...");
+      WiFi.softAPdisconnect(true);
+    } else {
+      LOG_DBG("WEBACT", "Disconnecting WiFi (graceful)...");
+      WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
+    }
+    delay(30);  // Allow disconnect frame to be sent
+    // Clear lwIP/Wi-Fi heap fragmentation so opening EPUB/XTC right after works.
+    silentRestart();
+    LOG_DBG("WEBACT", "Setting WiFi mode OFF...");
+    WiFi.mode(WIFI_OFF);
+    delay(30);  // Allow WiFi hardware to power down
   }
 
   LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes, maxAlloc: %d bytes", ESP.getFreeHeap(), ESP.getMaxAllocHeap());

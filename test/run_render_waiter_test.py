@@ -31,9 +31,10 @@ void taskENTER_CRITICAL(portMUX_TYPE* mux){
 void taskEXIT_CRITICAL(portMUX_TYPE* mux){
   assert(mux && mux==expectedMux && mux->held);mux->held=false;++exits;
 }
-struct RenderLock {~RenderLock(){}};
+namespace PageRemote {bool painted=false;}
+struct RenderLock {bool ownsLock() const {return true;} ~RenderLock(){}};
 struct HalPowerManager {struct Lock {~Lock(){}};};
-struct Activity {void render(RenderLock&&){++renders;}};
+struct Activity {bool acceptsRemotePages() const {return true;} void render(RenderLock&&){++renders;}};
 struct ActivityManager {
   TaskHandle_t waitingTaskHandle=0,renderTaskHandle=2;
   int renderingMutex=3;
@@ -68,6 +69,7 @@ int main(){
   assert(instance.waitingTaskHandle==0 && enters==2 && exits==2 && renders==0);
   Activity activity;instance.currentActivity=&activity;
   for(int i=0;i<3;++i)instance.requestUpdateAndWait();
+  assert(PageRemote::painted);
   assert(renders==3 && enters==8 && exits==8 && !expectedMux->held);
   assert(instance.waitingTaskHandle==0 && renderPending==0 && wakePending==0);
 }

@@ -42,6 +42,7 @@ class EpubReaderMenuActivity final : public Activity {
     GENERATE_CACHE,
     DELETE_CACHE,
     TILT_PAGE_TURN,
+    BLUETOOTH,
     SD_SYNC,
   };
 

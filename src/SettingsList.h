@@ -161,6 +161,8 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                         "sleepTimeout", StrId::STR_CAT_SYSTEM),
       SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles, "showHiddenFiles",
                           StrId::STR_CAT_SYSTEM),
+      SettingInfo::Toggle(StrId::STR_SHOW_FILE_EXTENSIONS, &CrossPointSettings::showFileExtensions,
+                          "showFileExtensions", StrId::STR_CAT_SYSTEM),
       SettingInfo::Toggle(StrId::STR_DEBUG_DISPLAY, &CrossPointSettings::debugDisplay, "debugDisplay",
                           StrId::STR_CAT_SYSTEM),
 

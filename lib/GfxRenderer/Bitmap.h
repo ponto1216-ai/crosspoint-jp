@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "BitmapHelpers.h"
+#include "RowWindow.h"
 
 #pragma pack(push, 1)
 struct BmpHeader {
@@ -77,6 +78,7 @@ class Bitmap {
   int getRowBytes() const { return rowBytes; }
   bool is1Bit() const { return bpp == 1; }
   uint16_t getBpp() const { return bpp; }
+  bool hasNativePalette() const { return nativePalette; }
 
  private:
   static uint16_t readLE16(FsFile& f);
@@ -101,4 +103,11 @@ class Bitmap {
 
   mutable AtkinsonDitherer* atkinsonDitherer = nullptr;
   mutable FloydSteinbergDitherer* fsDitherer = nullptr;
+
+  // Read-ahead window over the raw pixel rows (see RowWindow.h): one file
+  // read serves many rows, so a per-row read's FS-call overhead stops
+  // dominating BMP draws. Rule: any code that moves the file must drop the
+  // window first — parseHeaders() and rewindToData() invalidate at entry.
+  mutable RowWindow rowWindow_;
+  mutable bool rowWindowFailed = false;
 };

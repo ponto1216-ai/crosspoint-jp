@@ -16,6 +16,7 @@ enum class SettingAction {
   RemapFrontButtons,
   CustomiseStatusBar,
   Network,
+  Bluetooth,
   ClearCache,
   SdFirmwareUpdate,
   Language,

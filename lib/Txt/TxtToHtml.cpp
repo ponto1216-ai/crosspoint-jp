@@ -3,15 +3,15 @@
 // Adapted from CrossPoint Reader #3704 (9c103c87f), under the MIT license.
 #include <FsHelpers.h>
 #include <Logging.h>
-#include <memory>
-#include <new>
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <new>
 
 const char* TxtToHtml::cacheVersionTag(std::string_view filename) {
-  return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: yomuka-1 -->"
-                                                 : "<!-- TXT_CACHE_VERSION: yomuka-1 -->";
+  return FsHelpers::hasMarkdownExtension(filename) ? "<!-- MD_CACHE_VERSION: yomuka-2 -->"
+                                                   : "<!-- TXT_CACHE_VERSION: yomuka-2 -->";
 }
 
 bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)(void* ctx, uint8_t* buf, size_t size),
@@ -70,6 +70,18 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
   bool isStart = true;
   bool atLineStart = true;
   size_t pendingSpaces = 0;
+  // The output is declared UTF-8 and expat stops at the first byte that is not
+  // valid UTF-8 or not an XML character, so a sequence is only copied once it
+  // is complete and valid; anything else becomes U+FFFD. Sequences may span reads.
+  uint8_t seq[4];
+  size_t seqLen = 0;
+  size_t seqNeed = 0;
+  uint32_t cp = 0;
+  auto writeReplacement = [&]() { writeStr("\xEF\xBF\xBD"); };
+  auto abandonSequence = [&]() {
+    if (seqNeed > 0) writeReplacement();
+    seqLen = seqNeed = 0;
+  };
   // Readers may return short chunks, including inside the UTF-8 BOM.
   int bytesRead = 0;
   while (bytesRead < 3) {
@@ -90,6 +102,25 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
 
     for (int i = startIdx; i < bytesRead; i++) {
       uint8_t b = inBuf[i];
+      if (seqNeed > 0) {
+        if ((b & 0xC0) == 0x80) {
+          seq[seqLen++] = b;
+          cp = (cp << 6) | (b & 0x3F);
+          if (seqLen == seqNeed) {
+            const uint32_t minimum = seqNeed == 2 ? 0x80 : seqNeed == 3 ? 0x800 : 0x10000;
+            const bool valid =
+                cp >= minimum && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) && cp != 0xFFFE && cp != 0xFFFF;
+            if (valid) {
+              for (size_t k = 0; k < seqLen; k++) writeByte(seq[k]);
+            } else {
+              writeReplacement();
+            }
+            seqLen = seqNeed = 0;
+          }
+          continue;
+        }
+        abandonSequence();  // then handle `b` on its own
+      }
       if (b == '\r') continue;
 
       if (b == '\f') {
@@ -132,8 +163,15 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
         writeStr("&gt;");
       } else if (b < 0x20 && b != '\t') {
         writeByte(' ');
-      } else {
+      } else if (b < 0x80) {
         writeByte(b);
+      } else if (b >= 0xC2 && b <= 0xF4) {
+        seq[0] = b;
+        seqLen = 1;
+        seqNeed = b <= 0xDF ? 2 : b <= 0xEF ? 3 : 4;
+        cp = b & (b <= 0xDF ? 0x1F : b <= 0xEF ? 0x0F : 0x07);
+      } else {
+        writeReplacement();
       }
     }
     if (outputOk) bytesRead = readFn(readerCtx, inBuf.get(), IN_BUF_SIZE);
@@ -144,6 +182,7 @@ bool TxtToHtml::stream(std::string_view filename, void* readerCtx, int (*readFn)
     return false;
   }
 
+  abandonSequence();
   writeStr("\n</body>\n</html>\n");
   flushOut();
   if (!outputOk) {

@@ -26,6 +26,11 @@ int main() {
   assert(needsRecovery(52272, 52272 + EXTRA_BYTES - 1, MIN_BLOCK_BYTES));
   assert(needsRecovery(48000, 140000, MIN_BLOCK_BYTES - 1));
   assert(needsRecovery(std::numeric_limits<size_t>::max(), 100000, 65524));
+  assert(!canStoreBwBuffer(52272, 41604, 36852));  // X3 with BLE active: skip before chunk allocation
+  assert(!canStoreBwBuffer(52272, 52272 + MIN_STORE_HEADROOM_BYTES - 1, MIN_BLOCK_BYTES));
+  assert(canStoreBwBuffer(52272, 52272 + MIN_STORE_HEADROOM_BYTES, MIN_BLOCK_BYTES));
+  assert(!canStoreBwBuffer(52272, 90000, MIN_BLOCK_BYTES - 1));
+  assert(!canStoreBwBuffer(std::numeric_limits<size_t>::max(), 100000, 65524));
   Fonts f;
   unsigned observed = 0;
   auto read = [&] { return std::make_pair(f.free, f.largest); };

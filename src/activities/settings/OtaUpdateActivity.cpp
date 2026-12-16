@@ -5,6 +5,7 @@
 #include <WiFi.h>
 
 #include "MappedInputManager.h"
+#include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -67,10 +68,13 @@ void OtaUpdateActivity::onExit() {
   Activity::onExit();
 
   // Turn off wifi
-  WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
-  delay(100);              // Allow disconnect frame to be sent
-  WiFi.mode(WIFI_OFF);
-  delay(100);  // Allow WiFi hardware to fully power down
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
+    delay(50);               // Allow disconnect frame to be sent
+    silentRestartToSettings();
+    WiFi.mode(WIFI_OFF);
+    delay(50);  // Allow WiFi hardware to fully power down
+  }
 }
 
 void OtaUpdateActivity::render(RenderLock&&) {

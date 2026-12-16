@@ -10,6 +10,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
+#include "PageRemote.h"
 #include "ProgressFile.h"
 #include "ReaderUtils.h"
 #include "ReadingHistoryStore.h"
@@ -122,6 +123,10 @@ void TxtReaderActivity::loop() {
   if (!txt || txt->getFileSize() <= txt->getContentOffset()) return;
 
   auto [prevTriggered, nextTriggered, fromTilt] = ReaderUtils::detectPageTurn(mappedInput);
+  if (PageRemote::turn && !prevTriggered && !nextTriggered) {
+    prevTriggered = PageRemote::turn < 0;
+    nextTriggered = !prevTriggered;
+  }
   if (!prevTriggered && !nextTriggered) {
     return;
   }

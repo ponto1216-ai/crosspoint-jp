@@ -2,11 +2,10 @@
 #include <HalStorage.h>
 
 #include <deque>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <functional>
-#include <string_view>
 
 class ZipFile {
  public:
@@ -64,6 +63,11 @@ class ZipFile {
   bool open();
   bool close();
   bool loadAllFileStatSlims();
+  // Start the next lookup at the first archive member, as a fresh open does.
+  void restartMemberSearch() {
+    lastCentralDirPos = 0;
+    lastCentralDirPosValid = false;
+  }
   bool getInflatedFileSize(const char* filename, size_t* size);
   // Compute a stable archive fingerprint from the ZIP central directory.
   // This covers entry names, sizes and CRCs without reading the EPUB payload.

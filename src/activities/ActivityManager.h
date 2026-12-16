@@ -99,6 +99,7 @@ class ActivityManager {
   void popActivity();
 
   bool preventAutoSleep() const;
+  bool acceptsRemotePages() const;
   bool isReaderActivity() const;
   bool skipLoopDelay() const;
 

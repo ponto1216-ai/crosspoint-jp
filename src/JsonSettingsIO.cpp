@@ -1,6 +1,7 @@
 #include "JsonSettingsIO.h"
 
 #include <ArduinoJson.h>
+#include <BlePageTurnerJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
@@ -13,6 +14,7 @@
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "PageRemote.h"
 #include "RecentBooksStore.h"
 #include "SettingsList.h"
 #include "WifiCredentialStore.h"
@@ -148,6 +150,7 @@ bool JsonSettingsIO::loadState(CrossPointState& s, const char* json) {
 bool JsonSettingsIO::saveSettings(const CrossPointSettings& s, const char* path) {
   JsonDocument doc;
 
+  bleturner::writeJson(PageRemote::config, doc);
   for (const auto& info : getSettingsList()) {
     if (!info.key) continue;
     // Dynamic entries are stored outside CrossPointSettings — skip.
@@ -208,6 +211,8 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const char* json, bool*
     LOG_ERR("CPS", "JSON parse error: %s", error.c_str());
     return false;
   }
+
+  bleturner::readJson(PageRemote::config, doc.as<JsonVariantConst>());
 
   // Text anti-aliasing was removed. Mark existing files for resave so the
   // obsolete keys are discarded without affecting the remaining settings.

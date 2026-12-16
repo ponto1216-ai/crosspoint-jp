@@ -16,6 +16,8 @@ source = r'''#include <cassert>
 constexpr int pdTRUE=1;
 constexpr unsigned portMAX_DELAY=9999;
 bool held=false, hint=false;
+namespace PageRemote {bool fullSpeed=false;}
+namespace bleturner {bool busy=false; bool holdsHeap(){return busy;}}
 int queried=0, powerCalls=0, delayMs=0, yields=0, gives=0;
 bool saving=false;
 bool rawInput=false;
@@ -38,6 +40,8 @@ void yield(){++yields;}
 void reset(){held=false;hint=false;rawInput=false;queried=powerCalls=delayMs=yields=gives=0;lastActivityTime=0;nowMs=200;}
 int main(){
  reset();held=true;schedule();assert(held&&queried==0&&powerCalls==0&&delayMs==10&&gives==0);
+ reset();PageRemote::fullSpeed=true;schedule();assert(powerCalls==0&&delayMs==10);
+ PageRemote::fullSpeed=false;
  reset();hint=true;schedule();assert(!held&&queried==1&&powerCalls==1&&!saving&&yields==1&&gives==1);
  reset();schedule();assert(!held&&saving&&powerCalls==1&&delayMs==50&&gives==1);
  reset();rawInput=true;schedule();assert(!held&&saving&&delayMs==10&&gives==1);
@@ -70,6 +74,8 @@ int main(){
  schedulingCases();
  for (auto fn : {&EpubReaderActivity::prefetchIdleChapter, &EpubReaderActivity::prefetchIdleImage}) {
   reset(); EpubReaderActivity reader;
+  bleturner::busy=true;(reader.*fn)();assert(gives==0&&reader.protectedWork==0);
+  bleturner::busy=false;
   held=true;(reader.*fn)();assert(held&&gives==0&&reader.protectedWork==0);
   held=false;(reader.*fn)();assert(!held&&gives==1&&reader.protectedWork==1);
  }

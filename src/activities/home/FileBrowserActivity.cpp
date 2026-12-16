@@ -657,6 +657,10 @@ std::string getFileExtension(std::string filename) {
     return "";
   }
   const auto pos = filename.rfind('.');
+  // Keep extension-only names visible even when the value column is hidden.
+  if (pos == std::string::npos || (!SETTINGS.showFileExtensions && filename.find_first_not_of(' ') < pos)) {
+    return "";
+  }
   return filename.substr(pos);
 }
 

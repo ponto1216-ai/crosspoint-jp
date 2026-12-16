@@ -5,8 +5,9 @@
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
 #include <PngToBmpConverter.h>
-#include <ZipFile.h>
 #include <Txt.h>
+#include <ZipFile.h>
+
 #include <new>
 
 #include "Epub/parsers/ContainerParser.h"
@@ -265,12 +266,15 @@ bool Epub::markFullCacheGenerated() const {
   return true;
 }
 
-bool Epub::findContentOpfFile(std::string* contentOpfFile) const {
+bool Epub::findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip) const {
   const auto containerPath = "META-INF/container.xml";
   size_t containerSize;
 
   // Get file size without loading it all into heap
-  if (!getItemSize(containerPath, &containerSize)) {
+  if (sharedZip) sharedZip->restartMemberSearch();
+  const bool sizeFound = sharedZip ? sharedZip->getInflatedFileSize(containerPath, &containerSize)
+                                   : getItemSize(containerPath, &containerSize);
+  if (!sizeFound) {
     LOG_ERR("EBP", "Could not find or size META-INF/container.xml");
     return false;
   }
@@ -282,7 +286,9 @@ bool Epub::findContentOpfFile(std::string* contentOpfFile) const {
   }
 
   // Stream read (reusing your existing stream logic)
-  if (!readItemContentsToStream(containerPath, containerParser, 512)) {
+  const bool read = sharedZip ? sharedZip->readFileToStream(containerPath, containerParser, 512)
+                              : readItemContentsToStream(containerPath, containerParser, 512);
+  if (!read) {
     LOG_ERR("EBP", "Could not read META-INF/container.xml");
     return false;
   }
@@ -297,9 +303,10 @@ bool Epub::findContentOpfFile(std::string* contentOpfFile) const {
   return true;
 }
 
-bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const bool writeSpineEntries) {
+bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const bool writeSpineEntries,
+                           ZipFile* sharedZip) {
   std::string contentOpfFilePath;
-  if (!findContentOpfFile(&contentOpfFilePath)) {
+  if (!findContentOpfFile(&contentOpfFilePath, sharedZip)) {
     LOG_ERR("EBP", "Could not find content.opf in zip");
     return false;
   }
@@ -308,8 +315,12 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
 
   LOG_DBG("EBP", "Parsing content.opf: %s", contentOpfFilePath.c_str());
 
+  if (sharedZip) sharedZip->restartMemberSearch();
+  const std::string normalizedPath = sharedZip ? FsHelpers::normalisePath(contentOpfFilePath) : std::string();
   size_t contentOpfSize;
-  if (!getItemSize(contentOpfFilePath, &contentOpfSize)) {
+  const bool sizeFound = sharedZip ? sharedZip->getInflatedFileSize(normalizedPath.c_str(), &contentOpfSize)
+                                   : getItemSize(contentOpfFilePath, &contentOpfSize);
+  if (!sizeFound) {
     LOG_ERR("EBP", "Could not get size of content.opf");
     return false;
   }
@@ -321,7 +332,9 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
     return false;
   }
 
-  if (!readItemContentsToStream(contentOpfFilePath, opfParser, 1024)) {
+  const bool read = sharedZip ? sharedZip->readFileToStream(normalizedPath.c_str(), opfParser, 1024)
+                              : readItemContentsToStream(contentOpfFilePath, opfParser, 1024);
+  if (!read) {
     LOG_ERR("EBP", "Could not read content.opf");
     return false;
   }
@@ -379,7 +392,7 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
   return true;
 }
 
-bool Epub::parseTocNcxFile() const {
+bool Epub::parseTocNcxFile(ZipFile* sharedZip) const {
   // the ncx file should have been specified in the content.opf file
   if (tocNcxItem.empty()) {
     LOG_DBG("EBP", "No ncx file specified");
@@ -398,7 +411,11 @@ bool Epub::parseTocNcxFile() const {
     return false;
   }
 
-  if (!readItemContentsToStream(tocNcxItem, ncxParser, 1024) || !ncxParser.finish()) {
+  if (sharedZip) sharedZip->restartMemberSearch();
+  const std::string path = sharedZip ? FsHelpers::normalisePath(tocNcxItem) : std::string();
+  const bool read = sharedZip ? sharedZip->readFileToStream(path.c_str(), ncxParser, 1024)
+                              : readItemContentsToStream(tocNcxItem, ncxParser, 1024);
+  if (!read || !ncxParser.finish()) {
     LOG_ERR("EBP", "Could not parse toc ncx file");
     return false;
   }
@@ -407,7 +424,7 @@ bool Epub::parseTocNcxFile() const {
   return true;
 }
 
-bool Epub::parseTocNavFile() const {
+bool Epub::parseTocNavFile(ZipFile* sharedZip) const {
   // the nav file should have been specified in the content.opf file (EPUB 3)
   if (tocNavItem.empty()) {
     LOG_DBG("EBP", "No nav file specified");
@@ -428,7 +445,11 @@ bool Epub::parseTocNavFile() const {
     return false;
   }
 
-  if (!readItemContentsToStream(tocNavItem, navParser, 1024) || !navParser.finish()) {
+  if (sharedZip) sharedZip->restartMemberSearch();
+  const std::string path = sharedZip ? FsHelpers::normalisePath(tocNavItem) : std::string();
+  const bool read = sharedZip ? sharedZip->readFileToStream(path.c_str(), navParser, 1024)
+                              : readItemContentsToStream(tocNavItem, navParser, 1024);
+  if (!read || !navParser.finish()) {
     LOG_ERR("EBP", "Could not parse toc nav file");
     return false;
   }
@@ -437,9 +458,10 @@ bool Epub::parseTocNavFile() const {
   return true;
 }
 
-void Epub::discoverCssFilesFromZip() {
+void Epub::discoverCssFilesFromZip(ZipFile* sharedZip) {
   const std::string& opfDir = contentBasePath;
-  ZipFile zf(filepath);
+  ZipFile localZip(filepath);
+  auto& zf = sharedZip ? *sharedZip : localZip;
 
   if (!zf.enumerateFilePaths([&](std::string_view filePath) {
         if (!opfDir.empty() && filePath.find(opfDir) != 0) {
@@ -609,13 +631,16 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
         cssParser->deleteCache();
 
         BookMetadataCache::BookMetadata cachedMetadata = bookMetadataCache->coreMetadata;
-        const bool cssSourcesKnown = parseContentOpf(cachedMetadata, /*writeSpineEntries=*/false);
+        ZipFile cssZip(filepath);
+        ZipFile* sharedCssZip = cssZip.open() ? &cssZip : nullptr;
+        const bool cssSourcesKnown = parseContentOpf(cachedMetadata, /*writeSpineEntries=*/false, sharedCssZip);
         if (!cssSourcesKnown) {
           LOG_ERR("EBP", "Could not parse content.opf from cached bookMetadata for CSS files");
           // continue anyway - book will work without CSS and we'll still load any inline style CSS
         } else {
-          discoverCssFilesFromZip();
+          discoverCssFilesFromZip(sharedCssZip);
         }
+        if (sharedCssZip) cssZip.close();
         bookMetadataCache.reset();
         if (cssSourcesKnown) parseCssFiles();
         // parseCssFiles deliberately leaves no cache when low heap prevents a
@@ -663,6 +688,10 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     return false;
   }
 
+  // Keep size lookups and reads on the same open archive through OPF/CSS/TOC passes.
+  ZipFile zip(filepath);
+  ZipFile* sharedZip = zip.open() ? &zip : nullptr;
+
   // OPF Pass
   const uint32_t opfStart = millis();
   BookMetadataCache::BookMetadata bookMetadata;
@@ -670,11 +699,11 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     LOG_ERR("EBP", "Could not begin writing content.opf pass");
     return false;
   }
-  if (!parseContentOpf(bookMetadata)) {
+  if (!parseContentOpf(bookMetadata, true, sharedZip)) {
     LOG_ERR("EBP", "Could not parse content.opf");
     return false;
   }
-  discoverCssFilesFromZip();
+  discoverCssFilesFromZip(sharedZip);
   if (!bookMetadataCache->endContentOpfPass()) {
     LOG_ERR("EBP", "Could not end writing content.opf pass");
     return false;
@@ -693,13 +722,13 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // Try EPUB 3 nav document first (preferred)
   if (!tocNavItem.empty()) {
     LOG_DBG("EBP", "Attempting to parse EPUB 3 nav document");
-    tocParsed = parseTocNavFile();
+    tocParsed = parseTocNavFile(sharedZip);
   }
 
   // Fall back to NCX if nav parsing failed or wasn't available
   if (!tocParsed && !tocNcxItem.empty()) {
     LOG_DBG("EBP", "Falling back to NCX TOC");
-    tocParsed = parseTocNcxFile();
+    tocParsed = parseTocNcxFile(sharedZip);
   }
 
   if (!tocParsed) {
@@ -711,6 +740,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     LOG_ERR("EBP", "Could not end writing toc pass");
     return false;
   }
+  if (sharedZip) zip.close();
   LOG_DBG("EBP", "TOC pass completed in %lu ms", millis() - tocStart);
 
   // Close the cache files
@@ -1056,8 +1086,7 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
 
   const std::string path = FsHelpers::normalisePath(itemHref);
   if (isPlainText()) {
-    return path == "content.html" &&
-           Storage.readFileToStream((cachePath + "/text.xhtml").c_str(), out, chunkSize);
+    return path == "content.html" && Storage.readFileToStream((cachePath + "/text.xhtml").c_str(), out, chunkSize);
   }
   return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize);
 }
@@ -1066,8 +1095,8 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
   const std::string path = FsHelpers::normalisePath(itemHref);
   if (isPlainText()) {
     FsFile html;
-    if (!size || path != "content.html" ||
-        !Storage.openFileForRead("TXT", cachePath + "/text.xhtml", html)) return false;
+    if (!size || path != "content.html" || !Storage.openFileForRead("TXT", cachePath + "/text.xhtml", html))
+      return false;
     *size = html.size();
     return true;
   }
@@ -1090,7 +1119,8 @@ bool Epub::loadPlainText(const bool buildIfMissing) {
 
   size_t htmlSize = 0;
   if (!getItemSize("content.html", &htmlSize) || !bookMetadataCache->beginWrite() ||
-      !bookMetadataCache->beginContentOpfPass()) return false;
+      !bookMetadataCache->beginContentOpfPass())
+    return false;
   bookMetadataCache->createSpineEntry("content.html");
   if (!bookMetadataCache->endContentOpfPass() || !bookMetadataCache->beginTocPass()) return false;
   std::string title = text.getTitle();
