@@ -27,6 +27,8 @@ constexpr int HISTORY_DELETE_HOLD_MS = 700;
 constexpr uint32_t MIN_VALID_UNIX_TIME = 1704067200;  // 2024-01-01
 constexpr StrId WEEKDAY_IDS[] = {StrId::STR_SUN, StrId::STR_MON, StrId::STR_TUE, StrId::STR_WED,
                                  StrId::STR_THU, StrId::STR_FRI, StrId::STR_SAT};
+constexpr const char* ENGLISH_MONTHS[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 constexpr StrId HISTORY_MENU_TITLES[] = {StrId::STR_BOOK_HISTORY, StrId::STR_READING_METER};
 constexpr StrId HISTORY_MENU_DESCRIPTIONS[] = {StrId::STR_BOOK_HISTORY_DESC, StrId::STR_READING_METER_DESC};
 constexpr UIIcon HISTORY_MENU_ICONS[] = {UIIcon::Recent, UIIcon::Library};
@@ -60,6 +62,47 @@ std::string formatFinishedDate(const uint32_t finishedAt) {
   snprintf(buf, sizeof(buf), "%04d/%02d/%02d", localTime.tm_year + 1900, localTime.tm_mon + 1, localTime.tm_mday);
   return buf;
 }
+
+std::string formatStreakValue(const ReadingHistorySummary& summary) {
+  std::string text = std::to_string(summary.currentStreakDays) + tr(STR_READING_METER_DAYS_UNIT);
+  if (summary.longestStreakDays > 0) {
+    text += " (" + std::string(tr(STR_READING_METER_BEST)) + " " + std::to_string(summary.longestStreakDays) +
+            tr(STR_READING_METER_DAYS_UNIT) + ")";
+  }
+  return text;
+}
+
+std::string formatMonthLabel(const uint8_t month) {
+  if (month < 1 || month > 12) return "";
+  const char* unit = tr(STR_READING_METER_MONTH_UNIT);
+  if (unit && unit[0] != '\0') return std::to_string(month) + unit;
+  return ENGLISH_MONTHS[month - 1];
+}
+
+std::string formatCompactDuration(const uint32_t seconds) {
+  if (seconds >= 3600) {
+    const uint32_t hours = (seconds + 1800) / 3600;
+    return std::to_string(hours) + tr(STR_READING_METER_HOURS);
+  }
+  const uint32_t minutes = std::max<uint32_t>(1, seconds / 60);
+  return std::to_string(minutes) + tr(STR_READING_METER_MINUTES);
+}
+
+void drawHeatmapCell(GfxRenderer& renderer, const int x, const int y, const int size, const uint8_t level) {
+  if (level == ReadingHistorySummary::HEATMAP_FUTURE || size <= 0) return;
+  if (level >= 3) {
+    renderer.fillRect(x, y, size, size, true);
+    return;
+  }
+  renderer.drawRect(x, y, size, size, true);
+  if (level == 0) return;
+  for (int py = 1; py < size - 1; ++py) {
+    for (int px = 1; px < size - 1; ++px) {
+      const bool ink = level == 1 ? ((px % 2 == 0) && (py % 2 == 0)) : (((px + py) & 1) == 0);
+      if (ink) renderer.drawPixel(x + px, y + py, true);
+    }
+  }
+}
 }  // namespace
 
 void RecentBooksActivity::loadMeterData() {
@@ -68,12 +111,7 @@ void RecentBooksActivity::loadMeterData() {
   meterSummaryLoaded = true;
 }
 
-bool RecentBooksActivity::hasMeterDetailsPage() const {
-  const auto orientation = renderer.getOrientation();
-  const bool landscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
-                         orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-  return (usesCompactMeterLayout() || landscape) && meterSummary.hasCalendarTime;
-}
+bool RecentBooksActivity::hasMeterTrendsPage() const { return meterSummary.hasCalendarTime; }
 
 int RecentBooksActivity::finishedBooksPerPage() const {
   const auto layout = UiLayout::from(renderer);
@@ -252,25 +290,24 @@ void RecentBooksActivity::loop() {
   }
 
   if (screen == Screen::Meter) {
-    // X3 and Classic keep the overview readable by moving the graph and book
-    // ranking to a second page, followed by a single-page view-only list of
-    // recently finished books. Old X4 keeps its full overview dashboard and
-    // pages directly into the finished books list.
-    const bool hasDetails = hasMeterDetailsPage();
-    buttonNavigator.onNextRelease([this, hasDetails] {
+    // Keep the Reading Meter to 3 pages when calendar time is available
+    // (Overview -> Trends [12-week heatmap + 6-month bars] -> Finished) and
+    // 2 pages when clock time is unavailable (Overview -> Finished).
+    const bool hasTrends = hasMeterTrendsPage();
+    buttonNavigator.onNextRelease([this, hasTrends] {
       if (meterPage == MeterPage::Overview) {
-        meterPage = hasDetails ? MeterPage::Details : MeterPage::Finished;
+        meterPage = hasTrends ? MeterPage::Trends : MeterPage::Finished;
         requestUpdate();
-      } else if (meterPage == MeterPage::Details) {
+      } else if (meterPage == MeterPage::Trends) {
         meterPage = MeterPage::Finished;
         requestUpdate();
       }
     });
-    buttonNavigator.onPreviousRelease([this, hasDetails] {
+    buttonNavigator.onPreviousRelease([this, hasTrends] {
       if (meterPage == MeterPage::Finished) {
-        meterPage = hasDetails ? MeterPage::Details : MeterPage::Overview;
+        meterPage = hasTrends ? MeterPage::Trends : MeterPage::Overview;
         requestUpdate();
-      } else if (meterPage == MeterPage::Details) {
+      } else if (meterPage == MeterPage::Trends) {
         meterPage = MeterPage::Overview;
         requestUpdate();
       }
@@ -374,6 +411,124 @@ void RecentBooksActivity::render(RenderLock&&) {
         renderer.drawLine(rowLeft, bottomLineY, rowRight, bottomLineY);
       }
     }
+  } else if (screen == Screen::Meter && meterPage == MeterPage::Trends && meterSummary.hasCalendarTime) {
+    const auto& summary = meterSummary;
+    drawCentered(UI_12_FONT_ID, contentTop + 4, tr(STR_READING_METER_TRENDS));
+
+    const int areaLeft = layout.content.x + metrics.contentSidePadding + 8;
+    const int areaRight = layout.content.x + layout.content.width - metrics.contentSidePadding - 8;
+    const int areaWidth = std::max(120, areaRight - areaLeft);
+    const int bodyTop = contentTop + 40;
+    const int bodyHeight = std::max(160, contentTop + contentHeight - bodyTop);
+
+    const auto drawHeatmapBlock = [&](const int left, const int top, const int width, const int height) {
+      renderer.drawText(UI_10_FONT_ID, left, top, tr(STR_READING_METER_ACTIVITY_12W), true, EpdFontFamily::BOLD);
+      constexpr int legendSize = 10;
+      constexpr int legendGap = 4;
+      const int legendTotalW = 4 * legendSize + 3 * legendGap;
+      const int legendX = left + width - legendTotalW;
+      const int legendY = top + 5;
+      for (uint8_t lvl = 0; lvl < 4; ++lvl) {
+        drawHeatmapCell(renderer, legendX + lvl * (legendSize + legendGap), legendY, legendSize, lvl);
+      }
+
+      const int weekdayLabelW = 24;
+      const int monthLabelY = top + 24;
+      const int gridTop = top + 46;
+      const int availGridW = std::max(120, width - weekdayLabelW);
+      const int availGridH = std::max(70, top + height - gridTop);
+      const int cellStep = std::clamp(std::min(availGridW / static_cast<int>(ReadingHistorySummary::HEATMAP_WEEKS),
+                                               availGridH / 7),
+                                      12, 24);
+      const int cellGap = cellStep >= 18 ? 4 : 3;
+      const int cellSize = std::max(8, cellStep - cellGap);
+      const int totalGridW = static_cast<int>(ReadingHistorySummary::HEATMAP_WEEKS) * cellStep - cellGap;
+      const int gridLeft = left + weekdayLabelW + std::max(0, (availGridW - totalGridW) / 2);
+
+      // Show Mon / Wed / Fri labels along the left edge (Monday-first rows 0..6).
+      static constexpr int kLabeledRows[3] = {0, 2, 4};
+      static constexpr int kWeekdayIdx[3] = {1, 3, 5};
+      for (int i = 0; i < 3; ++i) {
+        const char* label = I18N.get(WEEKDAY_IDS[kWeekdayIdx[i]]);
+        const int rowY = gridTop + kLabeledRows[i] * cellStep + std::max(0, (cellSize - 16) / 2);
+        renderer.drawText(UI_10_FONT_ID, left, rowY, label);
+      }
+
+      int lastMonthLabelEndX = -1000;
+      for (size_t week = 0; week < ReadingHistorySummary::HEATMAP_WEEKS; ++week) {
+        const int colX = gridLeft + static_cast<int>(week) * cellStep;
+        const uint8_t month = summary.heatmapWeekMonths[week];
+        const bool monthChanged = week == 0 || month != summary.heatmapWeekMonths[week - 1];
+        if (monthChanged && month >= 1 && month <= 12) {
+          const std::string mLabel = formatMonthLabel(month);
+          const int mWidth = renderer.getTextWidth(UI_10_FONT_ID, mLabel.c_str());
+          if (colX >= lastMonthLabelEndX + 6 && colX + mWidth <= left + width) {
+            renderer.drawText(UI_10_FONT_ID, colX, monthLabelY, mLabel.c_str());
+            lastMonthLabelEndX = colX + mWidth;
+          }
+        }
+        for (int dow = 0; dow < 7; ++dow) {
+          const uint8_t level = summary.heatmapLevels[week * 7 + static_cast<size_t>(dow)];
+          drawHeatmapCell(renderer, colX, gridTop + dow * cellStep, cellSize, level);
+        }
+      }
+      return gridTop + 7 * cellStep - cellGap;
+    };
+
+    const auto drawMonthlyBlock = [&](const int left, const int top, const int width, const int height) {
+      renderer.drawText(UI_10_FONT_ID, left, top, tr(STR_READING_METER_MONTHLY_6M), true, EpdFontFamily::BOLD);
+      const int valLineH = std::max(18, renderer.getLineHeight(UI_10_FONT_ID));
+      constexpr int valBarGap = 6;
+      const int valueTop = top + 28;
+      const int barTop = valueTop + valLineH + valBarGap;
+      const int baselineY = top + height - 26;
+      const int barAreaH = std::max(36, baselineY - barTop);
+
+      uint32_t maxMonthSec = 0;
+      for (const uint32_t s : summary.recentMonthSeconds) maxMonthSec = std::max(maxMonthSec, s);
+
+      renderer.drawLine(left, baselineY, left + width, baselineY);
+      const int colCount = static_cast<int>(ReadingHistorySummary::MONTHLY_BAR_COUNT);
+      const int colWidth = std::max(24, width / colCount);
+      const int barWidth = std::clamp(colWidth - 18, 10, 36);
+      for (int i = 0; i < colCount; ++i) {
+        const int centerX = left + i * colWidth + colWidth / 2;
+        const uint32_t secs = summary.recentMonthSeconds[i];
+        if (maxMonthSec > 0 && secs > 0) {
+          const int barH =
+              std::max(3, static_cast<int>((static_cast<uint64_t>(secs) * static_cast<uint64_t>(barAreaH)) /
+                                           static_cast<uint64_t>(maxMonthSec)));
+          const int barY = baselineY - barH;
+          renderer.fillRect(centerX - barWidth / 2, barY, barWidth, barH, true);
+          const std::string valText = formatCompactDuration(secs);
+          const int valW = renderer.getTextWidth(UI_10_FONT_ID, valText.c_str());
+          const int valX = std::clamp(centerX - valW / 2, left, std::max(left, left + width - valW));
+          renderer.drawText(UI_10_FONT_ID, valX, std::max(valueTop, barY - valLineH - valBarGap), valText.c_str());
+        }
+        const std::string mLabel = formatMonthLabel(summary.recentMonthNumbers[i]);
+        const int mW = renderer.getTextWidth(UI_10_FONT_ID, mLabel.c_str());
+        renderer.drawText(UI_10_FONT_ID, centerX - mW / 2, baselineY + 6, mLabel.c_str());
+      }
+    };
+
+    if (layout.landscape) {
+      const int leftColW = (areaWidth * 54) / 100;
+      const int gap = 20;
+      const int rightColX = areaLeft + leftColW + gap;
+      const int rightColW = std::max(120, areaRight - rightColX);
+      drawHeatmapBlock(areaLeft, bodyTop, leftColW, bodyHeight);
+      renderer.drawLine(areaLeft + leftColW + gap / 2, bodyTop, areaLeft + leftColW + gap / 2,
+                        bodyTop + bodyHeight - 8);
+      drawMonthlyBlock(rightColX, bodyTop, rightColW, bodyHeight);
+    } else {
+      const int upperMaxH = std::min(230, (bodyHeight * 48) / 100);
+      const int heatmapBottom = drawHeatmapBlock(areaLeft, bodyTop, areaWidth, upperMaxH);
+      const int dividerY = heatmapBottom + 14;
+      renderer.drawLine(areaLeft, dividerY, areaRight, dividerY);
+      const int lowerTop = dividerY + 12;
+      const int lowerHeight = std::max(110, contentTop + contentHeight - lowerTop);
+      drawMonthlyBlock(areaLeft, lowerTop, areaWidth, lowerHeight);
+    }
   } else if (screen == Screen::Meter) {
     const auto& summary = meterSummary;
     const bool hasCalendarTime = summary.hasCalendarTime;
@@ -382,94 +537,146 @@ void RecentBooksActivity::render(RenderLock&&) {
     if (compactMeter) {
       const int rowLeft = layout.content.x + metrics.contentSidePadding + 8;
       const int rowRight = layout.content.x + layout.content.width - metrics.contentSidePadding - 8;
-      const auto drawOverviewRow = [&](const int y, const char* label, const std::string& value) {
-        renderer.drawLine(rowLeft, y - 8, rowRight, y - 8);
-        renderer.drawText(UI_10_FONT_ID, rowLeft, y, label);
+      const auto drawOverviewRowIn = [&](const int left, const int right, const int y, const char* label,
+                                         const std::string& value) {
+        renderer.drawLine(left, y - 8, right, y - 8);
+        renderer.drawText(UI_10_FONT_ID, left, y, label);
         const int valueWidth = renderer.getTextWidth(UI_10_FONT_ID, value.c_str());
-        renderer.drawText(UI_10_FONT_ID, rowRight - valueWidth, y, value.c_str());
+        renderer.drawText(UI_10_FONT_ID, right - valueWidth, y, value.c_str());
       };
-      const auto drawTopBooks = [&](const int topY) {
-        renderer.drawText(UI_10_FONT_ID, rowLeft, topY, tr(STR_READING_METER_TOP_BOOKS), true, EpdFontFamily::BOLD);
-        const int maxBooks = std::min<int>(2, summary.topBookCount);
+      const auto drawTopBooksIn = [&](const int left, const int right, const int topY, const int maxBottomY,
+                                      const int limit) {
+        if (summary.topBookCount == 0 || topY + 52 > maxBottomY) return;
+        renderer.drawText(UI_10_FONT_ID, left, topY, tr(STR_READING_METER_TOP_BOOKS), true, EpdFontFamily::BOLD);
+        const int fitCount = std::max(0, (maxBottomY - (topY + 26)) / 30);
+        const int maxBooks = std::min<int>({limit, static_cast<int>(summary.topBookCount), fitCount});
         for (int index = 0; index < maxBooks; ++index) {
           const auto& book = summary.topBooks[index];
           const std::string value = formatDuration(book.seconds);
           const int valueWidth = renderer.getTextWidth(UI_10_FONT_ID, value.c_str());
           const auto title =
-              renderer.truncatedText(UI_10_FONT_ID, book.title.c_str(), rowRight - rowLeft - valueWidth - 16);
-          const int y = topY + 29 + index * 34;
-          renderer.drawText(UI_10_FONT_ID, rowLeft, y, title.c_str());
-          renderer.drawText(UI_10_FONT_ID, rowRight - valueWidth, y, value.c_str());
+              renderer.truncatedText(UI_10_FONT_ID, book.title.c_str(), std::max(40, right - left - valueWidth - 14));
+          const int y = topY + 26 + index * 30;
+          renderer.drawText(UI_10_FONT_ID, left, y, title.c_str());
+          renderer.drawText(UI_10_FONT_ID, right - valueWidth, y, value.c_str());
         }
       };
-
-      if (meterPage == MeterPage::Overview || !hasCalendarTime) {
-        const std::string primaryLabel = hasCalendarTime ? tr(STR_READING_METER_WEEK) : tr(STR_READING_METER_TOTAL);
-        const uint32_t primarySeconds = hasCalendarTime ? summary.weekSeconds : summary.totalSeconds;
-        drawCentered(UI_10_FONT_ID, contentTop + 43, primaryLabel.c_str());
-        drawCentered(UI_12_FONT_ID, contentTop + 68, formatDuration(primarySeconds).c_str(), EpdFontFamily::BOLD);
-        int rowY = contentTop + 125;
-        if (hasCalendarTime) {
-          drawOverviewRow(rowY, tr(STR_READING_METER_TODAY), formatDuration(summary.todaySeconds));
-          rowY += 38;
-          drawOverviewRow(rowY, tr(STR_READING_METER_MONTH), formatDuration(summary.monthSeconds));
-          rowY += 38;
-        }
-        const std::string books = std::to_string(summary.bookCount) + tr(STR_READING_METER_BOOKS_UNIT);
-        const std::string finished = std::to_string(summary.finishedBookCount) + tr(STR_READING_METER_BOOKS_UNIT);
-        drawOverviewRow(rowY, tr(STR_READING_METER_BOOKS), books);
-        drawOverviewRow(rowY + 38, tr(STR_READING_METER_FINISHED), finished);
-        renderer.drawLine(rowLeft, rowY + 68, rowRight, rowY + 68);
-        if (!hasCalendarTime) {
-          drawCentered(UI_10_FONT_ID, rowY + 104, tr(STR_READING_METER_TIME_UNAVAILABLE));
-          drawCentered(UI_10_FONT_ID, rowY + 128, tr(STR_READING_METER_TIME_SYNC_HINT));
-        }
-      } else {
-        const int graphLeft = layout.content.x + metrics.contentSidePadding + 18;
-        const int graphWidth = layout.content.width - (metrics.contentSidePadding + 18) * 2;
-        // Leave the same clear separation below the 12pt meter title as the
-        // overview page.  The old position put the graph label into the title
-        // glyph bounds on X3.
-        const int graphTop = contentTop + 74;
-        const int graphHeight = std::max(72, std::min(110, contentHeight / 3));
-        const int baselineY = graphTop + graphHeight;
+      const auto drawWeeklyGraphIn = [&](const int left, const int right, const int topY, const int graphHeight) {
+        const int graphWidth = std::max(84, right - left);
+        const int barTop = topY + 24;
+        const int baselineY = barTop + graphHeight;
         uint32_t maximum = 0;
         for (const auto seconds : summary.recentDaySeconds) maximum = std::max(maximum, seconds);
-        renderer.drawText(UI_10_FONT_ID, graphLeft, graphTop - 24, tr(STR_READING_METER_LAST_7_DAYS));
-        renderer.drawLine(graphLeft, baselineY, graphLeft + graphWidth, baselineY);
+        renderer.drawText(UI_10_FONT_ID, left, topY, tr(STR_READING_METER_LAST_7_DAYS), true, EpdFontFamily::BOLD);
+        renderer.drawLine(left, baselineY, left + graphWidth, baselineY);
         const int columnWidth = graphWidth / 7;
-        const int barWidth = std::max(5, columnWidth - 14);
+        const int barWidth = std::clamp(columnWidth - 14, 6, 26);
         for (int index = 0; index < 7; ++index) {
-          const int centerX = graphLeft + index * columnWidth + columnWidth / 2;
+          const int centerX = left + index * columnWidth + columnWidth / 2;
           if (maximum > 0 && summary.recentDaySeconds[index] > 0) {
             const int barHeight =
-                std::max(3, static_cast<int>(summary.recentDaySeconds[index] * graphHeight / maximum));
-            renderer.fillRect(centerX - barWidth / 2, baselineY - barHeight, barWidth, barHeight);
+                std::max(3, static_cast<int>((static_cast<uint64_t>(summary.recentDaySeconds[index]) *
+                                              static_cast<uint64_t>(graphHeight)) /
+                                             static_cast<uint64_t>(maximum)));
+            renderer.fillRect(centerX - barWidth / 2, baselineY - barHeight, barWidth, barHeight, true);
           }
           const char* label = I18N.get(WEEKDAY_IDS[summary.recentDayWeekdays[index]]);
           const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, label);
-          renderer.drawText(UI_10_FONT_ID, centerX - textWidth / 2, baselineY + 10, label);
+          renderer.drawText(UI_10_FONT_ID, centerX - textWidth / 2, baselineY + 6, label);
         }
-        drawTopBooks(baselineY + 37);
+        return baselineY + 28;
+      };
+
+      const std::string primaryLabel = hasCalendarTime ? tr(STR_READING_METER_WEEK) : tr(STR_READING_METER_TOTAL);
+      const uint32_t primarySeconds = hasCalendarTime ? summary.weekSeconds : summary.totalSeconds;
+      const std::string books = std::to_string(summary.bookCount) + tr(STR_READING_METER_BOOKS_UNIT);
+      const std::string finished = std::to_string(summary.finishedBookCount) + tr(STR_READING_METER_BOOKS_UNIT);
+
+      if (layout.landscape) {
+        const int totalW = std::max(200, rowRight - rowLeft);
+        const int leftColRight = rowLeft + (totalW * 50) / 100;
+        const int rightColLeft = leftColRight + 20;
+        const int leftCenterOffset = rowLeft + (leftColRight - rowLeft) / 2 - renderer.getScreenWidth() / 2;
+        renderer.drawCenteredTextOffset(UI_10_FONT_ID, contentTop + 40, primaryLabel.c_str(), true, leftCenterOffset);
+        renderer.drawCenteredTextOffset(UI_12_FONT_ID, contentTop + 64, formatDuration(primarySeconds).c_str(), true,
+                                        leftCenterOffset, EpdFontFamily::BOLD);
+        int rowY = contentTop + 108;
+        if (hasCalendarTime) {
+          drawOverviewRowIn(rowLeft, leftColRight, rowY, tr(STR_READING_METER_TODAY),
+                            formatDuration(summary.todaySeconds));
+          rowY += 34;
+          drawOverviewRowIn(rowLeft, leftColRight, rowY, tr(STR_READING_METER_MONTH),
+                            formatDuration(summary.monthSeconds));
+          rowY += 34;
+          drawOverviewRowIn(rowLeft, leftColRight, rowY, tr(STR_READING_METER_STREAK), formatStreakValue(summary));
+          rowY += 34;
+        }
+        drawOverviewRowIn(rowLeft, leftColRight, rowY, tr(STR_READING_METER_BOOKS), books);
+        drawOverviewRowIn(rowLeft, leftColRight, rowY + 34, tr(STR_READING_METER_FINISHED), finished);
+        renderer.drawLine(rowLeft, rowY + 62, leftColRight, rowY + 62);
+
+        if (hasCalendarTime) {
+          const int weeklyBottom = drawWeeklyGraphIn(rightColLeft, rowRight, contentTop + 40, 76);
+          renderer.drawLine(rightColLeft, weeklyBottom + 6, rowRight, weeklyBottom + 6);
+          drawTopBooksIn(rightColLeft, rowRight, weeklyBottom + 14, contentTop + contentHeight, 3);
+        } else {
+          const int rightCenterOffset = rightColLeft + (rowRight - rightColLeft) / 2 - renderer.getScreenWidth() / 2;
+          renderer.drawCenteredTextOffset(UI_10_FONT_ID, contentTop + 120, tr(STR_READING_METER_TIME_UNAVAILABLE), true,
+                                          rightCenterOffset);
+          renderer.drawCenteredTextOffset(UI_10_FONT_ID, contentTop + 148, tr(STR_READING_METER_TIME_SYNC_HINT), true,
+                                          rightCenterOffset);
+        }
+      } else {
+        drawCentered(UI_10_FONT_ID, contentTop + 36, primaryLabel.c_str());
+        drawCentered(UI_12_FONT_ID, contentTop + 58, formatDuration(primarySeconds).c_str(), EpdFontFamily::BOLD);
+        int rowY = contentTop + 102;
+        if (hasCalendarTime) {
+          drawOverviewRowIn(rowLeft, rowRight, rowY, tr(STR_READING_METER_TODAY), formatDuration(summary.todaySeconds));
+          rowY += 32;
+          drawOverviewRowIn(rowLeft, rowRight, rowY, tr(STR_READING_METER_MONTH), formatDuration(summary.monthSeconds));
+          rowY += 32;
+          drawOverviewRowIn(rowLeft, rowRight, rowY, tr(STR_READING_METER_STREAK), formatStreakValue(summary));
+          rowY += 32;
+        }
+        drawOverviewRowIn(rowLeft, rowRight, rowY, tr(STR_READING_METER_BOOKS), books);
+        drawOverviewRowIn(rowLeft, rowRight, rowY + 32, tr(STR_READING_METER_FINISHED), finished);
+        const int tableBottom = rowY + 58;
+        renderer.drawLine(rowLeft, tableBottom, rowRight, tableBottom);
+        if (hasCalendarTime) {
+          const int weeklyBottom = drawWeeklyGraphIn(rowLeft, rowRight, tableBottom + 38, 72);
+          renderer.drawLine(rowLeft, weeklyBottom + 8, rowRight, weeklyBottom + 8);
+          drawTopBooksIn(rowLeft, rowRight, weeklyBottom + 16, contentTop + contentHeight, 3);
+        } else {
+          drawCentered(UI_10_FONT_ID, tableBottom + 32, tr(STR_READING_METER_TIME_UNAVAILABLE));
+          drawCentered(UI_10_FONT_ID, tableBottom + 58, tr(STR_READING_METER_TIME_SYNC_HINT));
+        }
       }
     } else {
-      const auto drawBookSummary = [this, &summary, &layout, &metrics, &drawCentered](const int topY) {
+      const auto drawBookSummary = [this, &summary, &layout, &metrics, &drawCentered, hasCalendarTime](const int topY) {
         const std::string bookCount = std::string(tr(STR_READING_METER_BOOKS)) + ": " +
                                       std::to_string(summary.bookCount) + tr(STR_READING_METER_BOOKS_UNIT);
         drawCentered(UI_10_FONT_ID, topY, bookCount.c_str());
         const std::string finishedCount = std::string(tr(STR_READING_METER_FINISHED)) + ": " +
                                           std::to_string(summary.finishedBookCount) + tr(STR_READING_METER_BOOKS_UNIT);
         drawCentered(UI_10_FONT_ID, topY + 22, finishedCount.c_str());
+        int topBooksOffset = 64;
+        if (hasCalendarTime) {
+          const std::string streakText =
+              std::string(tr(STR_READING_METER_STREAK)) + ": " + formatStreakValue(summary);
+          drawCentered(UI_10_FONT_ID, topY + 44, streakText.c_str());
+          topBooksOffset = 78;
+        }
         const int left = layout.content.x + metrics.contentSidePadding;
         const int right = layout.content.x + layout.content.width - metrics.contentSidePadding;
-        renderer.drawText(UI_10_FONT_ID, left, topY + 64, tr(STR_READING_METER_TOP_BOOKS), true, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, left, topY + topBooksOffset, tr(STR_READING_METER_TOP_BOOKS), true,
+                          EpdFontFamily::BOLD);
         for (uint8_t index = 0; index < summary.topBookCount; ++index) {
           const auto& book = summary.topBooks[index];
           const std::string value = formatDuration(book.seconds);
           const int valueWidth = renderer.getTextWidth(UI_10_FONT_ID, value.c_str());
           const int titleWidth = layout.content.width - metrics.contentSidePadding * 2 - valueWidth - 18;
           const auto title = renderer.truncatedText(UI_10_FONT_ID, book.title.c_str(), titleWidth);
-          const int y = topY + 99 + index * 38;
+          const int y = topY + topBooksOffset + 35 + index * 38;
           renderer.drawText(UI_10_FONT_ID, left, y, title.c_str());
           renderer.drawText(UI_10_FONT_ID, right - valueWidth, y, value.c_str());
         }
@@ -590,9 +797,9 @@ void RecentBooksActivity::render(RenderLock&&) {
                                     : (meterTimeRecovery ? tr(STR_READING_METER_SYNC_TIME)
                                                          : (screen == Screen::Meter ? "" : tr(STR_OPEN))));
   const bool meterHasPrev =
-      screen == Screen::Meter && (meterPage == MeterPage::Details || meterPage == MeterPage::Finished);
+      screen == Screen::Meter && (meterPage == MeterPage::Trends || meterPage == MeterPage::Finished);
   const bool meterHasNext =
-      screen == Screen::Meter && (meterPage == MeterPage::Overview || meterPage == MeterPage::Details);
+      screen == Screen::Meter && (meterPage == MeterPage::Overview || meterPage == MeterPage::Trends);
   const char* previousLabel = screen == Screen::Meter ? (meterHasPrev ? tr(STR_PREVIOUS) : "") : tr(STR_DIR_UP);
   const char* nextLabel = screen == Screen::Meter ? (meterHasNext ? tr(STR_NEXT) : "") : tr(STR_DIR_DOWN);
   const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, previousLabel, nextLabel);

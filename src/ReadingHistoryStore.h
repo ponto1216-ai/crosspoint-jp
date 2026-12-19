@@ -24,15 +24,26 @@ struct ReadingHistoryBook {
 };
 
 struct ReadingHistorySummary {
+  static constexpr size_t HEATMAP_WEEKS = 12;
+  static constexpr size_t HEATMAP_DAYS = HEATMAP_WEEKS * 7;
+  static constexpr size_t MONTHLY_BAR_COUNT = 6;
+  static constexpr uint8_t HEATMAP_FUTURE = 0xFF;
+
   uint32_t totalSeconds = 0;
   uint32_t todaySeconds = 0;
   uint32_t weekSeconds = 0;
   uint32_t monthSeconds = 0;
   std::array<uint32_t, 7> recentDaySeconds = {};
   std::array<uint8_t, 7> recentDayWeekdays = {};
+  std::array<uint8_t, HEATMAP_DAYS> heatmapLevels = {};
+  std::array<uint8_t, HEATMAP_WEEKS> heatmapWeekMonths = {};
+  std::array<uint32_t, MONTHLY_BAR_COUNT> recentMonthSeconds = {};
+  std::array<uint8_t, MONTHLY_BAR_COUNT> recentMonthNumbers = {};
   std::array<ReadingHistoryBook, 3> topBooks = {};
   uint16_t bookCount = 0;
   uint16_t finishedBookCount = 0;
+  uint16_t currentStreakDays = 0;
+  uint16_t longestStreakDays = 0;
   uint8_t topBookCount = 0;
   bool hasCalendarTime = false;
 };

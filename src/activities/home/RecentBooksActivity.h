@@ -15,7 +15,7 @@
 class RecentBooksActivity final : public Activity {
  private:
   enum class Screen : uint8_t { Menu, Meter, Books };
-  enum class MeterPage : uint8_t { Overview, Details, Finished };
+  enum class MeterPage : uint8_t { Overview, Trends, Finished };
   enum class DeleteMode : uint8_t { None, One, All };
 
   ButtonNavigator buttonNavigator;
@@ -42,7 +42,7 @@ class RecentBooksActivity final : public Activity {
   void loadRecentBooks();
   void loadVisibleBookDetails(int pageStart, int pageItems);
   void loadMeterData();
-  bool hasMeterDetailsPage() const;
+  bool hasMeterTrendsPage() const;
   int finishedBooksPerPage() const;
 
  public:

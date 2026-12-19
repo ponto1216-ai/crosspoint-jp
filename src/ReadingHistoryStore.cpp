@@ -16,7 +16,41 @@ constexpr unsigned long INACTIVITY_TIMEOUT_MS = 5UL * 60UL * 1000UL;
 constexpr unsigned long SAVE_INTERVAL_MS = 60UL * 1000UL;
 constexpr size_t MAX_BOOKS = 100;
 constexpr uint32_t MIN_TOP_BOOK_SECONDS = 60;
+constexpr uint32_t MIN_STREAK_SECONDS = MIN_TOP_BOOK_SECONDS;
 constexpr size_t MAX_DAYS = 366;
+
+// Howard Hinnant's civil-date-to-days algorithm (monotonic day index across
+// month/year/leap-year boundaries without mktime() overhead).
+int64_t daysFromYyyymmdd(const uint32_t yyyymmdd) {
+  int y = static_cast<int>(yyyymmdd / 10000);
+  const unsigned m = static_cast<unsigned>((yyyymmdd / 100) % 100);
+  const unsigned d = static_cast<unsigned>(yyyymmdd % 100);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return -1;
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = static_cast<unsigned>(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+uint8_t heatmapLevelForSeconds(const uint32_t seconds) {
+  if (seconds < MIN_STREAK_SECONDS) return 0;
+  if (seconds < 15U * 60U) return 1;
+  if (seconds < 45U * 60U) return 2;
+  return 3;
+}
+
+uint32_t dateWithOffset(const struct tm& baseLocal, const int dayDelta, uint8_t* outMonth = nullptr,
+                        uint8_t* outDayOfMonth = nullptr) {
+  struct tm day = baseLocal;
+  day.tm_mday += dayDelta;
+  const time_t normalized = mktime(&day);
+  localtime_r(&normalized, &day);
+  if (outMonth) *outMonth = static_cast<uint8_t>(day.tm_mon + 1);
+  if (outDayOfMonth) *outDayOfMonth = static_cast<uint8_t>(day.tm_mday);
+  return static_cast<uint32_t>((day.tm_year + 1900) * 10000 + (day.tm_mon + 1) * 100 + day.tm_mday);
+}
 
 bool optionalU32(JsonObjectConst object, const char* key, uint32_t& value) {
   if (object[key].isUnbound()) return true;
@@ -570,6 +604,79 @@ ReadingHistorySummary ReadingHistoryStore::getSummary() {
     const uint32_t date = static_cast<uint32_t>((day.tm_year + 1900) * 10000 + (day.tm_mon + 1) * 100 + day.tm_mday);
     result.recentDaySeconds[index] = secondsForDate(date);
     result.recentDayWeekdays[index] = static_cast<uint8_t>(day.tm_wday);
+  }
+
+  // Current reading streak (>= 1 min/day). If today has not reached 1 minute
+  // yet, preserve the streak ending yesterday until the day rolls over.
+  const int streakStartOffset = result.todaySeconds >= MIN_STREAK_SECONDS ? 0 : -1;
+  uint16_t currentStreak = 0;
+  for (int step = 0; step < static_cast<int>(MAX_DAYS); ++step) {
+    const uint32_t date = dateWithOffset(localTime, streakStartOffset - step);
+    if (secondsForDate(date) < MIN_STREAK_SECONDS) break;
+    ++currentStreak;
+  }
+  result.currentStreakDays = currentStreak;
+
+  // Longest streak across all recorded days.
+  std::vector<int64_t> activeDayNums;
+  activeDayNums.reserve(days.size());
+  for (const auto& entry : days) {
+    if (entry.seconds < MIN_STREAK_SECONDS) continue;
+    const int64_t dayNum = daysFromYyyymmdd(entry.date);
+    if (dayNum >= 0) activeDayNums.push_back(dayNum);
+  }
+  std::sort(activeDayNums.begin(), activeDayNums.end());
+  activeDayNums.erase(std::unique(activeDayNums.begin(), activeDayNums.end()), activeDayNums.end());
+  uint16_t longestStreak = currentStreak;
+  uint16_t run = 0;
+  for (size_t i = 0; i < activeDayNums.size(); ++i) {
+    if (i > 0 && activeDayNums[i] == activeDayNums[i - 1] + 1) {
+      ++run;
+    } else {
+      run = 1;
+    }
+    if (run > longestStreak) longestStreak = run;
+  }
+  result.longestStreakDays = longestStreak;
+
+  // 12-week Monday-first activity heatmap (oldest week at index 0, current week at 11).
+  for (size_t week = 0; week < ReadingHistorySummary::HEATMAP_WEEKS; ++week) {
+    const int weekMondayOffset = -daysSinceMonday - static_cast<int>((ReadingHistorySummary::HEATMAP_WEEKS - 1 - week) * 7);
+    uint8_t weekMonth = 0;
+    for (int dow = 0; dow < 7; ++dow) {
+      const size_t cell = week * 7 + static_cast<size_t>(dow);
+      const int offset = weekMondayOffset + dow;
+      if (offset > 0) {
+        result.heatmapLevels[cell] = ReadingHistorySummary::HEATMAP_FUTURE;
+        continue;
+      }
+      uint8_t month = 0;
+      uint8_t dayOfMonth = 0;
+      const uint32_t date = dateWithOffset(localTime, offset, &month, &dayOfMonth);
+      result.heatmapLevels[cell] = heatmapLevelForSeconds(secondsForDate(date));
+      if (dow == 0 || dayOfMonth == 1) weekMonth = month;
+    }
+    result.heatmapWeekMonths[week] = weekMonth;
+  }
+
+  // Last 6 months (oldest at index 0, current month at index 5).
+  const int curYear = localTime.tm_year + 1900;
+  const int curMonth = localTime.tm_mon + 1;
+  for (size_t i = 0; i < ReadingHistorySummary::MONTHLY_BAR_COUNT; ++i) {
+    const int monthsAgo = static_cast<int>(ReadingHistorySummary::MONTHLY_BAR_COUNT - 1 - i);
+    int year = curYear;
+    int month = curMonth - monthsAgo;
+    while (month <= 0) {
+      month += 12;
+      --year;
+    }
+    result.recentMonthNumbers[i] = static_cast<uint8_t>(month);
+    const uint32_t prefix = static_cast<uint32_t>(year * 100 + month);
+    uint32_t total = 0;
+    for (const auto& entry : days) {
+      if (entry.date / 100 == prefix) total += entry.seconds;
+    }
+    result.recentMonthSeconds[i] = total;
   }
   return result;
 }
