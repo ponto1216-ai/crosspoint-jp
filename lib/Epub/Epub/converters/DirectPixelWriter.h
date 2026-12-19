@@ -164,8 +164,13 @@ struct DirectPixelWriter {
 
     const int phyX = rowPhyXBase + logicalX * phyXStepX;
     const int phyY = rowPhyYBase + logicalX * phyYStepX;
+    const int sy = phyY - originY;
+    if (!fb || static_cast<unsigned>(sy) >= static_cast<unsigned>(clipRows) ||
+        static_cast<unsigned>(phyX >> 3) >= displayWidthBytes) {
+      return;
+    }
 
-    const uint16_t byteIndex = phyY * displayWidthBytes + (phyX >> 3);
+    const uint32_t byteIndex = static_cast<uint32_t>(sy) * displayWidthBytes + (phyX >> 3);
     const uint8_t bitMask = 1 << (7 - (phyX & 7));
 
     if (state) {

@@ -20,7 +20,8 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
                                                const Epub::CacheGenerationStatus cacheStatus,
                                                std::function<void()> onFirstLineIndentChanged,
                                                std::function<void()> onInvertImagesChanged,
-                                               std::function<void()> onFontSizeChanged)
+                                               std::function<void()> onFontSizeChanged,
+                                               std::function<void()> onTextAntiAliasingChanged)
     : Activity("EpubReaderMenu", renderer, mappedInput),
       menuItems(buildMenuItems(MenuMode::Root, hasBookmarks, cacheStatus)),
       hasBookmarks(hasBookmarks),
@@ -33,7 +34,8 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
       verticalMode(verticalMode),
       onFirstLineIndentChanged(std::move(onFirstLineIndentChanged)),
       onInvertImagesChanged(std::move(onInvertImagesChanged)),
-      onFontSizeChanged(std::move(onFontSizeChanged)) {}
+      onFontSizeChanged(std::move(onFontSizeChanged)),
+      onTextAntiAliasingChanged(std::move(onTextAntiAliasingChanged)) {}
 
 std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuItems(
     const MenuMode mode, const bool hasBookmarks, const Epub::CacheGenerationStatus cacheStatus) {
@@ -47,6 +49,7 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuI
           {MenuAction::OPEN_READING_BEHAVIOR, StrId::STR_READING_BEHAVIOR},
           {MenuAction::OPEN_TOOLS, StrId::STR_READER_TOOLS},
           {MenuAction::OPEN_BOOK_MANAGEMENT, StrId::STR_BOOK_CACHE},
+          {MenuAction::TEXT_ANTI_ALIASING, StrId::STR_TEXT_AA},
       };
       if (PageRemote::showReaderToggle()) items.push_back({MenuAction::BLUETOOTH, StrId::STR_BLE_TURNER});
       items.push_back({MenuAction::GO_HOME, StrId::STR_GO_HOME_BUTTON});
@@ -146,6 +149,16 @@ void EpubReaderMenuActivity::loop() {
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     const auto selectedAction = menuItems[selectedIndex].action;
+    if (selectedAction == MenuAction::TEXT_ANTI_ALIASING) {
+      SETTINGS.textAntiAliasing = SETTINGS.textAntiAliasing ? 0 : 1;
+      if (onTextAntiAliasingChanged) {
+        onTextAntiAliasingChanged();
+      } else {
+        SETTINGS.saveToFile();
+      }
+      requestUpdate();
+      return;
+    }
     if (selectedAction == MenuAction::BLUETOOTH) {
       {
         RenderLock lock(*this);
@@ -323,6 +336,8 @@ std::string EpubReaderMenuActivity::getMenuItemValue(const MenuAction action) co
                                                                          : std::string(tr(STR_STATE_OFF));
     case MenuAction::STYLE_INVERT_IMAGES:
       return SETTINGS.invertImages ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
+    case MenuAction::TEXT_ANTI_ALIASING:
+      return SETTINGS.textAntiAliasing ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
     case MenuAction::BLUETOOTH:
       return PageRemote::config.enabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
     case MenuAction::TILT_PAGE_TURN:

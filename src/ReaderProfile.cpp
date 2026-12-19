@@ -24,6 +24,7 @@ struct ProfileData {
   uint8_t embeddedStyle;
   uint8_t imageRendering;
   uint8_t invertImages;
+  uint8_t textAntiAliasing;
   uint8_t refreshFrequency;
   uint8_t longPressChapterSkip;
   uint8_t statusBarChapterPageCount;
@@ -48,6 +49,7 @@ ProfileData capture() {
                    SETTINGS.embeddedStyle,
                    SETTINGS.imageRendering,
                    SETTINGS.invertImages,
+                   SETTINGS.textAntiAliasing,
                    SETTINGS.refreshFrequency,
                    SETTINGS.longPressChapterSkip,
                    SETTINGS.statusBarChapterPageCount,
@@ -93,6 +95,7 @@ String serialize(const ProfileData& data) {
   reader["embeddedStyle"] = data.embeddedStyle;
   reader["imageRendering"] = data.imageRendering;
   reader["invertImages"] = data.invertImages;
+  reader["textAntiAliasing"] = data.textAntiAliasing;
   reader["refreshFrequency"] = data.refreshFrequency;
   reader["longPressChapterSkip"] = data.longPressChapterSkip;
   reader["externalFontFilename"] = data.externalFontFilename;
@@ -190,6 +193,18 @@ bool parse(const String& json, ProfileData& target) {
     target.xtcStatusBarMode =
         legacyProgressBar ? CrossPointSettings::XTC_STATUS_BAR_BOTTOM : CrossPointSettings::XTC_STATUS_BAR_HIDE;
   }
+  // Older profiles did not store textAntiAliasing (or stored it per direction).
+  if (!reader["textAntiAliasing"].isNull()) {
+    if (!readU8(reader, "textAntiAliasing", 0, 1, target.textAntiAliasing)) return false;
+  } else {
+    uint8_t legacyH = 0;
+    uint8_t legacyV = 0;
+    const JsonObjectConst horiz = reader["horizontal"].as<JsonObjectConst>();
+    const JsonObjectConst vert = reader["vertical"].as<JsonObjectConst>();
+    if (!horiz["textAntiAliasing"].isNull() && !readU8(horiz, "textAntiAliasing", 0, 1, legacyH)) return false;
+    if (!vert["textAntiAliasing"].isNull() && !readU8(vert, "textAntiAliasing", 0, 1, legacyV)) return false;
+    target.textAntiAliasing = (legacyH || legacyV) ? 1 : 0;
+  }
   const char* externalFontFilename = reader["externalFontFilename"] | "";
   if (strlen(externalFontFilename) >= sizeof(target.externalFontFilename)) return false;
   strncpy(target.externalFontFilename, externalFontFilename, sizeof(target.externalFontFilename) - 1);
@@ -238,6 +253,7 @@ bool apply(const ProfileData& data, bool* externalFontFallback = nullptr) {
   SETTINGS.embeddedStyle = data.embeddedStyle;
   SETTINGS.imageRendering = data.imageRendering;
   SETTINGS.invertImages = data.invertImages;
+  SETTINGS.textAntiAliasing = data.textAntiAliasing;
   SETTINGS.refreshFrequency = data.refreshFrequency;
   SETTINGS.longPressChapterSkip = data.longPressChapterSkip;
   SETTINGS.statusBarChapterPageCount = data.statusBarChapterPageCount;
@@ -277,6 +293,7 @@ ProfileData defaults() {
   data.embeddedStyle = CrossPointSettings::BALANCED_STYLE;
   data.imageRendering = CrossPointSettings::IMAGES_DISPLAY;
   data.invertImages = 0;
+  data.textAntiAliasing = 0;
   data.refreshFrequency = CrossPointSettings::REFRESH_15;
   data.longPressChapterSkip = 1;
   data.statusBarChapterPageCount = 0;

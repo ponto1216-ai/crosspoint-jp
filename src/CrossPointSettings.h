@@ -274,6 +274,8 @@ class CrossPointSettings {
   uint8_t uiOrientation = UI_FOLLOW_READER;
   // Invert images in dark mode (1 = invert, 0 = keep original)
   uint8_t invertImages = 0;
+  // Text anti-aliasing (grayscale smoothing for reader text: 0 = OFF, 1 = ON)
+  uint8_t textAntiAliasing = 0;
   // Color mode (light/dark) for reader
   uint8_t colorMode = LIGHT_MODE;
   // Debug display on sleep screen (shows time info)

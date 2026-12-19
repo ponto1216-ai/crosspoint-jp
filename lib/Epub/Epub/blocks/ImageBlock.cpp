@@ -207,18 +207,31 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
     return;
   }
 
+  // On tiled grayscale passes, skip images completely outside the active strip
+  // before opening the pixel cache or allocating the row read buffer.
+  if (width > 0 && height > 0 && !renderer.glyphIntersectsStrip(x, y, x + width - 1, y + height - 1)) {
+    return;
+  }
+
   // When "Invert Images" is OFF (default), skip dark mode inversion for images
   // and pre-fill with white so non-drawn pixels are visible on dark background.
   // When ON, let dark mode invert image pixels normally (no guard, no pre-fill).
   const bool skipInversion = renderer.isDarkMode() && !renderer.shouldInvertImagesInDarkMode();
   ImageRenderScope guard(renderer, skipInversion);
-  if (skipInversion) {
+  if (skipInversion && renderer.getRenderMode() == GfxRenderer::BW) {
     renderer.fillRect(x, y, width, height, false);
   }
 
   // Try to render from cache first
   const std::string cachePath = getImagePixelCachePath(imagePath);
   if (renderFromCache(renderer, cachePath, x, y, width, height)) {
+    return;
+  }
+
+  // Grayscale passes only refine pixels cached during the BW pass; never
+  // re-attempt full PNG/JPEG decode on every strip when BW decode could not
+  // create a pixel cache.
+  if (renderer.getRenderMode() != GfxRenderer::BW) {
     return;
   }
 

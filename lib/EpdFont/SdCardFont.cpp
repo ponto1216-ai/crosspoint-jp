@@ -629,6 +629,7 @@ int32_t SdCardFont::findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) 
 // --- Prewarm ---
 
 int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly) {
+  lastPrewarmFailed_ = false;
   if (!loaded_) return -1;
   styleMask = resolveStyleMask(styleMask);
   if (styleMask == 0) return 0;
@@ -644,6 +645,7 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   std::unique_ptr<uint32_t[]> codepoints(new (std::nothrow) uint32_t[MAX_PAGE_GLYPHS]);
   if (!codepoints) {
     LOG_ERR("SDCF", "Failed to allocate codepoint buffer (%u bytes)", MAX_PAGE_GLYPHS * 4);
+    lastPrewarmFailed_ = true;
     return -1;
   }
   uint32_t cpCount = 0;
@@ -734,6 +736,14 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
 
 int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint32_t cpCount, bool metadataOnly) {
   auto& s = styles_[styleIdx];
+  bool prewarmFailed = true;
+  struct FailGuard {
+    bool& failed;
+    bool& target;
+    ~FailGuard() {
+      if (failed) target = true;
+    }
+  } failGuard{prewarmFailed, lastPrewarmFailed_};
 
 #if defined(SD_FONT_REUSE_DIAGNOSTICS) && SD_FONT_REUSE_DIAGNOSTICS
   uint32_t previousGlyphCount = 0;
@@ -789,6 +799,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
 #if defined(RENDER_PROFILE)
       stats_.residentHitCount++;
 #endif
+      prewarmFailed = false;
       return missedInMini;
     }
   }
@@ -820,6 +831,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   // path, and grayscale bands repeat those SD reads several times.
   if (metadataOnly && !s.miniMetadataOnly && s.miniGlyphCount > 0 && s.miniBitmapUsed > 0) {
     LOG_DBG("SDCF", "Prewarm: keeping bitmap arena for metadata-only request (style=%u cps=%u)", styleIdx, cpCount);
+    prewarmFailed = false;
     return 0;
   }
 
@@ -858,6 +870,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
 #endif
     delete[] mappings;
     s.epdFont.data = &s.stubData;
+    prewarmFailed = false;
     return missed;
   }
 
@@ -1277,6 +1290,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   }
 #endif
 
+  prewarmFailed = false;
   return missed;
 }
 

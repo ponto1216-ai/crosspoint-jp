@@ -533,6 +533,21 @@ void EpubReaderActivity::restoreActiveBookOverride() {
   }
 }
 
+bool EpubReaderActivity::saveGlobalTextAntiAliasing() {
+  const uint8_t newValue = SETTINGS.textAntiAliasing;
+  if (!restoreGlobalReaderSettingsOnExit) {
+    return SETTINGS.saveToFile();
+  }
+  if (!SETTINGS.loadFromFile()) {
+    LOG_ERR("BOOKSET", "Could not suspend book override before saving text anti-aliasing");
+    return false;
+  }
+  SETTINGS.textAntiAliasing = newValue;
+  const bool saved = SETTINGS.saveToFile();
+  restoreActiveBookOverride();
+  return saved;
+}
+
 void EpubReaderActivity::loop() {
   rememberBookOnceRendered();
   if (CacheGenerationControls::consumeCancellationRelease(mappedInput)) return;
@@ -649,7 +664,8 @@ void EpubReaderActivity::loop() {
             SETTINGS.orientation, verticalMode, !cachedBookmarks.empty(), epub->getCacheGenerationStatus(),
             [this] { saveBookDirectionFields(BookReaderSettings::DirectionIndent); },
             [this] { saveBookGlobalField(BookReaderSettings::InvertImages); },
-            [this] { saveBookDirectionFields(BookReaderSettings::DirectionFontSize); }),
+            [this] { saveBookDirectionFields(BookReaderSettings::DirectionFontSize); },
+            [this] { saveGlobalTextAntiAliasing(); }),
         [this](const ActivityResult& result) {
           // Always apply orientation change even if the menu was cancelled
           const auto& menu = std::get<MenuResult>(result.data);
@@ -1131,6 +1147,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       requestUpdate();
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::TEXT_ANTI_ALIASING:
     case EpubReaderMenuActivity::MenuAction::BLUETOOTH:
     case EpubReaderMenuActivity::MenuAction::TILT_PAGE_TURN:
       // Toggled inline in menu; IMU sync handled in result callback.
@@ -1870,75 +1887,205 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   imagerenderdiag::mark("bw-render-after");
   const auto tBwRender = millis();
 
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  // Illustration caches store four real pixel levels, and 2-bit fonts carry
+  // anti-aliased edge coverage, but the normal BW pass intentionally draws
+  // every non-white level as black. Re-render into the two grayscale bit planes
+  // when text anti-aliasing is enabled or the page contains illustrations.
+  // Panels with strip uploads (X3 / X4) use an ~8 KB strip scratch so the BW
+  // framebuffer stays intact without a 48 KB storeBwBuffer() backup (allowing
+  // AA alongside BLE on ESP32-C3). Panels without strip uploads (X4 Classic /
+  // simulator) use the low-heap-guarded full-frame storeBwBuffer() path.
+  const bool hasImages = page->hasImages();
+  const bool sdPrewarmFailed = fcm && fcm->isSdPrewarmFailed();
+  const bool wantsTextGrayscale = SETTINGS.textAntiAliasing && !fm.isExternalFontEnabled() && !sdPrewarmFailed;
+  if (SETTINGS.textAntiAliasing && sdPrewarmFailed) {
+    LOG_INF("ERS", "Skipping text anti-aliasing (SD font prewarm failed; avoiding uncached strip passes)");
+  }
+  const bool useTiledGrayscale = renderer.supportsStripGrayscale();
+  ReaderUtils::StripScratchPtr stripScratch(nullptr, ReaderUtils::FreeDeleter{});
+  bool runTiled = false;
+  bool runFullFrame = false;
+  bool renderTextGrayscale = false;
+
+  if (wantsTextGrayscale || hasImages) {
+    if (useTiledGrayscale) {
+      const size_t stripBytes =
+          static_cast<size_t>(renderer.getDisplayWidthBytes()) * ReaderUtils::GRAYSCALE_STRIP_ROWS;
+      if (wantsTextGrayscale) {
+        stripScratch = ReaderUtils::allocateStripScratch(stripBytes, imagerenderbudget::TEXT_AA_STRIP_HEADROOM_BYTES);
+        if (stripScratch) {
+          runTiled = true;
+          renderTextGrayscale = true;
+        } else {
+          LOG_INF("ERS", "Skipping text anti-aliasing (low heap for %u B strip scratch: free=%u maxAlloc=%u)",
+                  (unsigned)stripBytes, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+        }
+      }
+      if (!runTiled && hasImages) {
+        stripScratch = ReaderUtils::allocateStripScratch(stripBytes, imagerenderbudget::MIN_STORE_HEADROOM_BYTES);
+        if (stripScratch) {
+          runTiled = true;
+        } else {
+          // Text is already drawn; reclaim optional font caches and retry the
+          // 8 KB strip scratch for illustrations alone.
+          imagerenderdiag::mark("font-budget-before");
+          const auto heapBefore = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+          const unsigned released = imagerenderbudget::recover(
+              stripBytes, fcm, [] { return std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap()); },
+              [](unsigned stage) {
+                imagerenderdiag::mark(stage == 1 ? "font-glyphs-released" : "font-tables-released");
+              });
+          const auto heapAfter = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+          LOG_DBG("IRB", "tiled release=%u free=%u->%u maxAlloc=%u->%u strip=%u", released, (unsigned)heapBefore.first,
+                  (unsigned)heapAfter.first, (unsigned)heapBefore.second, (unsigned)heapAfter.second,
+                  (unsigned)stripBytes);
+          imagerenderdiag::mark("font-budget-after", released);
+          stripScratch = ReaderUtils::allocateStripScratch(stripBytes, imagerenderbudget::MIN_STORE_HEADROOM_BYTES);
+          if (stripScratch) {
+            runTiled = true;
+          } else {
+            LOG_INF("ERS", "Skipping illustration grayscale (low heap for %u B strip scratch: free=%u maxAlloc=%u)",
+                    (unsigned)stripBytes, (unsigned)heapAfter.first, (unsigned)heapAfter.second);
+          }
+        }
+      }
+    } else {
+      if (wantsTextGrayscale) {
+        // Keep prewarmed SD font caches intact while rendering text grayscale.
+        const auto heapNow = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        if (imagerenderbudget::canStoreBwBuffer(renderer.getBufferSize(), heapNow.first, heapNow.second)) {
+          renderTextGrayscale = true;
+          runFullFrame = true;
+        } else {
+          LOG_INF("ERS", "Skipping text anti-aliasing (low heap: free=%u maxAlloc=%u need=%u)", (unsigned)heapNow.first,
+                  (unsigned)heapNow.second,
+                  (unsigned)(renderer.getBufferSize() + imagerenderbudget::MIN_STORE_HEADROOM_BYTES));
+        }
+      }
+      if (!runFullFrame && hasImages) {
+        // Text and UI pixels are already drawn. Only images are rendered below,
+        // so optional font caches may be reclaimed without changing this page.
+        imagerenderdiag::mark("font-budget-before");
+        const auto heapBefore = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        const unsigned released = imagerenderbudget::recover(
+            renderer.getBufferSize(), fcm, [] { return std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap()); },
+            [](unsigned stage) {
+              imagerenderdiag::mark(stage == 1 ? "font-glyphs-released" : "font-tables-released");
+            });
+        const auto heapAfter = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        const bool low = imagerenderbudget::needsRecovery(renderer.getBufferSize(), heapAfter.first, heapAfter.second);
+        LOG_DBG("IRB", "release=%u free=%u->%u maxAlloc=%u->%u frame=%u extra=%u low=%d", released,
+                (unsigned)heapBefore.first, (unsigned)heapAfter.first, (unsigned)heapBefore.second,
+                (unsigned)heapAfter.second, (unsigned)renderer.getBufferSize(),
+                (unsigned)imagerenderbudget::EXTRA_BYTES, low);
+        imagerenderdiag::mark("font-budget-after", released);
+        if (imagerenderbudget::canStoreBwBuffer(renderer.getBufferSize(), heapAfter.first, heapAfter.second)) {
+          runFullFrame = true;
+        } else {
+          LOG_INF("ERS", "Skipping illustration grayscale (low heap: free=%u maxAlloc=%u need=%u)",
+                  (unsigned)heapAfter.first, (unsigned)heapAfter.second,
+                  (unsigned)(renderer.getBufferSize() + imagerenderbudget::MIN_STORE_HEADROOM_BYTES));
+        }
+      }
+    }
+  }
+
+  const bool willRunGrayscale = runTiled || runFullFrame;
+  if (willRunGrayscale) {
+    ReaderUtils::displayGrayscaleBaseWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  } else {
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  }
   bookmarkNotice = BookmarkNotice::NONE;
   const auto tDisplay = millis();
   imagerenderdiag::mark("bw-display-after");
 
-  // Illustration caches store four real pixel levels, but the normal BW pass
-  // intentionally draws every non-white level as black. Re-render only images
-  // into the two grayscale bit planes so text stays crisp and the panel can
-  // display the cached dark/light gray values instead of Bayer dots alone.
-  const bool hasImages = page->hasImages();
-  bool bwStored = false;
+  auto renderGrayscalePass = [&]() {
+    if (renderTextGrayscale) {
+      page->render(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth, viewportHeight,
+                   rubyOffsetX, rubyOffsetY);
+    } else {
+      page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
+    }
+  };
+
+  bool grayscaleApplied = false;
   auto tGrayLsb = tDisplay;
   auto tGrayMsb = tDisplay;
   auto tGrayDisplay = tDisplay;
   auto tBwRestore = tDisplay;
-  if (hasImages) {
-    // Text and UI pixels are already drawn. Only images are rendered below,
-    // so optional font caches may be reclaimed without changing this page.
-    imagerenderdiag::mark("font-budget-before");
-    const auto heapBefore = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-    const unsigned released = imagerenderbudget::recover(
-        renderer.getBufferSize(), fcm, [] { return std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap()); },
-        [](unsigned stage) { imagerenderdiag::mark(stage == 1 ? "font-glyphs-released" : "font-tables-released"); });
-    const auto heapAfter = std::make_pair(ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-    const bool low = imagerenderbudget::needsRecovery(renderer.getBufferSize(), heapAfter.first, heapAfter.second);
-    LOG_DBG("IRB", "release=%u free=%u->%u maxAlloc=%u->%u frame=%u extra=%u low=%d", released,
-            (unsigned)heapBefore.first, (unsigned)heapAfter.first, (unsigned)heapBefore.second,
-            (unsigned)heapAfter.second, (unsigned)renderer.getBufferSize(), (unsigned)imagerenderbudget::EXTRA_BYTES,
-            low);
-    imagerenderdiag::mark("font-budget-after", released);
-    if (!imagerenderbudget::canStoreBwBuffer(renderer.getBufferSize(), heapAfter.first, heapAfter.second)) {
-      LOG_INF("ERS", "Skipping illustration grayscale (low heap: free=%u maxAlloc=%u need=%u)",
-              (unsigned)heapAfter.first, (unsigned)heapAfter.second,
-              (unsigned)(renderer.getBufferSize() + imagerenderbudget::MIN_STORE_HEADROOM_BYTES));
-    } else {
-      bwStored = renderer.storeBwBuffer();
-      if (bwStored) {
-        renderer.clearScreen(0x00);
-        renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-        page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
-        imagerenderdiag::mark("lsb-render-after");
-        renderer.copyGrayscaleLsbBuffers();
-        imagerenderdiag::mark("lsb-copy-after");
-        tGrayLsb = millis();
 
-        renderer.clearScreen(0x00);
-        renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-        page->renderImages(renderer, readerFontId, orientedMarginLeft, orientedMarginTop, viewportWidth);
-        imagerenderdiag::mark("msb-render-after");
-        renderer.copyGrayscaleMsbBuffers();
-        imagerenderdiag::mark("msb-copy-after");
-        tGrayMsb = millis();
-
-        renderer.displayGrayBuffer();
-        imagerenderdiag::mark("gray-display-after");
-        tGrayDisplay = millis();
-        renderer.setRenderMode(GfxRenderer::BW);
-        renderer.restoreBwBuffer();
-        tBwRestore = millis();
-
-        // The grayscale image overlay can leave residual charge that a subsequent
-        // FAST_REFRESH text page does not clear.  Keep the normal image rendering
-        // path intact, but make the next ordinary page use the existing
-        // HALF_REFRESH cleanup path once (CrossPoint Reader #2226).
-        pagesUntilFullRefresh = 1;
-      } else {
-        LOG_ERR("ERS", "Failed to store BW buffer for illustration grayscale");
-      }
+  if (runTiled) {
+    const int gh = renderer.getDisplayHeight();
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+    for (int y = 0; y < gh; y += ReaderUtils::GRAYSCALE_STRIP_ROWS) {
+      const int rows = (gh - y < ReaderUtils::GRAYSCALE_STRIP_ROWS) ? (gh - y) : ReaderUtils::GRAYSCALE_STRIP_ROWS;
+      renderer.beginStripTarget(stripScratch.get(), y, rows);
+      renderer.clearScreen(0x00);
+      renderGrayscalePass();
+      renderer.endStripTarget();
+      renderer.writeGrayscalePlaneStrip(true, stripScratch.get(), y, rows);
     }
+    imagerenderdiag::mark("lsb-copy-after");
+    tGrayLsb = millis();
+
+    renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+    for (int y = 0; y < gh; y += ReaderUtils::GRAYSCALE_STRIP_ROWS) {
+      const int rows = (gh - y < ReaderUtils::GRAYSCALE_STRIP_ROWS) ? (gh - y) : ReaderUtils::GRAYSCALE_STRIP_ROWS;
+      renderer.beginStripTarget(stripScratch.get(), y, rows);
+      renderer.clearScreen(0x00);
+      renderGrayscalePass();
+      renderer.endStripTarget();
+      renderer.writeGrayscalePlaneStrip(false, stripScratch.get(), y, rows);
+    }
+    imagerenderdiag::mark("msb-copy-after");
+    tGrayMsb = millis();
+
+    renderer.setRenderMode(GfxRenderer::BW);
+    renderer.displayGrayBuffer();
+    imagerenderdiag::mark("gray-display-after");
+    tGrayDisplay = millis();
+    renderer.cleanupGrayscaleWithFrameBuffer();
+    stripScratch.reset();
+    tBwRestore = millis();
+    grayscaleApplied = true;
+  } else if (runFullFrame) {
+    if (renderer.storeBwBuffer()) {
+      renderer.clearScreen(0x00);
+      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+      renderGrayscalePass();
+      imagerenderdiag::mark("lsb-render-after");
+      renderer.copyGrayscaleLsbBuffers();
+      imagerenderdiag::mark("lsb-copy-after");
+      tGrayLsb = millis();
+
+      renderer.clearScreen(0x00);
+      renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+      renderGrayscalePass();
+      imagerenderdiag::mark("msb-render-after");
+      renderer.copyGrayscaleMsbBuffers();
+      imagerenderdiag::mark("msb-copy-after");
+      tGrayMsb = millis();
+
+      renderer.displayGrayBuffer();
+      imagerenderdiag::mark("gray-display-after");
+      tGrayDisplay = millis();
+      renderer.setRenderMode(GfxRenderer::BW);
+      renderer.restoreBwBuffer();
+      tBwRestore = millis();
+      grayscaleApplied = true;
+    } else {
+      LOG_ERR("ERS", "Failed to store BW buffer for %s",
+              renderTextGrayscale ? "text anti-aliasing" : "illustration grayscale");
+    }
+  }
+
+  if (grayscaleApplied && hasImages) {
+    // The grayscale image overlay can leave residual charge that a subsequent
+    // FAST_REFRESH text page does not clear.  Keep the normal image rendering
+    // path intact, but make the next ordinary page use the existing
+    // HALF_REFRESH cleanup path once (CrossPoint Reader #2226).
+    pagesUntilFullRefresh = 1;
   }
 
   const auto tEnd = millis();
@@ -1947,13 +2094,13 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 #else
 #define LOG_RENDER_TIMING LOG_DBG
 #endif
-  if (hasImages && bwStored) {
+  if (grayscaleApplied) {
     LOG_RENDER_TIMING(
         "ERS",
-        "Page render: prewarm=%lums prep=%lums scan=%lums cache=%lums bw_render=%lums display=%lums gray_lsb=%lums "
+        "Page render%s: prewarm=%lums prep=%lums scan=%lums cache=%lums bw_render=%lums display=%lums gray_lsb=%lums "
         "gray_msb=%lums gray_display=%lums bw_restore=%lums total=%lums",
-        tPrewarm - t0, tScanStart - t0, tScanEnd - tScanStart, tPrewarm - tScanEnd, tBwRender - tPrewarm,
-        tDisplay - tBwRender, tGrayLsb - tDisplay, tGrayMsb - tGrayLsb, tGrayDisplay - tGrayMsb,
+        runTiled ? " (tiled)" : "", tPrewarm - t0, tScanStart - t0, tScanEnd - tScanStart, tPrewarm - tScanEnd,
+        tBwRender - tPrewarm, tDisplay - tBwRender, tGrayLsb - tDisplay, tGrayMsb - tGrayLsb, tGrayDisplay - tGrayMsb,
         tBwRestore - tGrayDisplay, tEnd - t0);
   } else {
     LOG_RENDER_TIMING(

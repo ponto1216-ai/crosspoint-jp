@@ -208,10 +208,8 @@ bool CrossPointSettings::loadFromBinaryFile() {
     std::string obsoleteOpdsServerUrl;
     serialization::readString(inputFile, obsoleteOpdsServerUrl);
     if (++settingsRead >= fileSettingsCount) break;
-    // Obsolete text anti-aliasing setting. Consume it so subsequent legacy
-    // settings retain their original binary offsets.
-    uint8_t obsoleteTextAntiAliasing;
-    serialization::readPod(inputFile, obsoleteTextAntiAliasing);
+    serialization::readPod(inputFile, textAntiAliasing);
+    textAntiAliasing = textAntiAliasing ? 1 : 0;
     if (++settingsRead >= fileSettingsCount) break;
     readAndValidate(inputFile, hideBatteryPercentage, HIDE_BATTERY_PERCENTAGE_COUNT);
     if (++settingsRead >= fileSettingsCount) break;
