@@ -480,16 +480,11 @@ bool ReadingHistoryStore::clearAll() {
   return false;
 }
 
-ReadingHistorySummary ReadingHistoryStore::getSummary() {
-  ensureLoaded();
-  tick();
-  ReadingHistorySummary result;
-  result.totalSeconds = totalSeconds;
-
+std::vector<ReadingHistoryBook> ReadingHistoryStore::collectSummarizedBooks() const {
   // Older path-only history may contain a stale entry after a move, and an
   // EPUB update can leave an old BookId beside its replacement. The meter is
-  // a book-level view, so coalesce either representation before counting or
-  // ranking it. totalSeconds intentionally remains the original session sum.
+  // a book-level view, so coalesce either representation before counting,
+  // ranking, or listing finished books.
   std::vector<ReadingHistoryBook> summarizedBooks;
   for (const auto& book : books) {
     if (book.seconds == 0 && !book.finished) continue;
@@ -500,9 +495,26 @@ ReadingHistorySummary ReadingHistoryStore::getSummary() {
       summarizedBooks.push_back(book);
     } else {
       existing->seconds += book.seconds;
+      existing->sessionCount += book.sessionCount;
+      existing->lastReadAt = std::max(existing->lastReadAt, book.lastReadAt);
+      existing->finished = existing->finished || book.finished;
+      if (existing->finishedAt == 0 || (book.finishedAt != 0 && book.finishedAt < existing->finishedAt)) {
+        existing->finishedAt = book.finishedAt;
+      }
       if (existing->bookId == 0 && book.bookId != 0) existing->bookId = book.bookId;
     }
   }
+  return summarizedBooks;
+}
+
+ReadingHistorySummary ReadingHistoryStore::getSummary() {
+  ensureLoaded();
+  tick();
+  ReadingHistorySummary result;
+  result.totalSeconds = totalSeconds;
+
+  // totalSeconds intentionally remains the original session sum.
+  const auto summarizedBooks = collectSummarizedBooks();
 
   for (const auto& book : summarizedBooks) {
     ++result.bookCount;
@@ -560,6 +572,25 @@ ReadingHistorySummary ReadingHistoryStore::getSummary() {
     result.recentDayWeekdays[index] = static_cast<uint8_t>(day.tm_wday);
   }
   return result;
+}
+
+std::vector<ReadingHistoryBook> ReadingHistoryStore::getFinishedBooks() {
+  ensureLoaded();
+  tick();
+  std::vector<ReadingHistoryBook> finishedBooks;
+  for (auto& book : collectSummarizedBooks()) {
+    if (book.finished) finishedBooks.push_back(std::move(book));
+  }
+  std::stable_sort(finishedBooks.begin(), finishedBooks.end(),
+                   [](const ReadingHistoryBook& a, const ReadingHistoryBook& b) {
+                     const uint32_t aFinished = a.finishedAt >= MIN_VALID_UNIX_TIME ? a.finishedAt : 0;
+                     const uint32_t bFinished = b.finishedAt >= MIN_VALID_UNIX_TIME ? b.finishedAt : 0;
+                     if (aFinished != bFinished) return aFinished > bFinished;
+                     const uint32_t aLast = a.lastReadAt >= MIN_VALID_UNIX_TIME ? a.lastReadAt : 0;
+                     const uint32_t bLast = b.lastReadAt >= MIN_VALID_UNIX_TIME ? b.lastReadAt : 0;
+                     return aLast > bLast;
+                   });
+  return finishedBooks;
 }
 
 const std::vector<ReadingHistoryBook>& ReadingHistoryStore::getBooks() {

@@ -15,7 +15,7 @@
 class RecentBooksActivity final : public Activity {
  private:
   enum class Screen : uint8_t { Menu, Meter, Books };
-  enum class MeterPage : uint8_t { Overview, Details };
+  enum class MeterPage : uint8_t { Overview, Details, Finished };
   enum class DeleteMode : uint8_t { None, One, All };
 
   ButtonNavigator buttonNavigator;
@@ -29,6 +29,7 @@ class RecentBooksActivity final : public Activity {
   DeleteMode deleteMode = DeleteMode::None;
   bool ignoreDeleteOpeningRelease = false;
   ReadingHistorySummary meterSummary;
+  std::vector<ReadingHistoryBook> finishedBooks;
 
   // Recent tab state
   std::vector<RecentBook> recentBooks;
@@ -40,6 +41,9 @@ class RecentBooksActivity final : public Activity {
   // Data loading
   void loadRecentBooks();
   void loadVisibleBookDetails(int pageStart, int pageItems);
+  void loadMeterData();
+  bool hasMeterDetailsPage() const;
+  int finishedBooksPerPage() const;
 
  public:
   explicit RecentBooksActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)

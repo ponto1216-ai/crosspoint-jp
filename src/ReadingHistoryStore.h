@@ -69,6 +69,7 @@ class ReadingHistoryStore {
   uint32_t currentDate() const;
   uint32_t currentTimestamp() const;
   void noteBookChange(ReadingHistoryBook& book);
+  std::vector<ReadingHistoryBook> collectSummarizedBooks() const;
 
  public:
   // Decode persisted book summaries and deletion records without storage writes.
@@ -107,6 +108,7 @@ class ReadingHistoryStore {
   // Remove all book-level and aggregate reading history.
   bool clearAll();
   ReadingHistorySummary getSummary();
+  std::vector<ReadingHistoryBook> getFinishedBooks();
   const std::vector<ReadingHistoryBook>& getBooks();
 };
 

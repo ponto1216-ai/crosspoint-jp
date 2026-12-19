@@ -6,6 +6,8 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
 
 #include "MappedInputManager.h"
 #include "ReadingHistoryStore.h"
@@ -22,6 +24,7 @@ constexpr unsigned long GO_HOME_MS = 1000;
 constexpr int CACHE_STATUS_ICON_RADIUS = 7;
 constexpr int HISTORY_MENU_ITEM_COUNT = 2;
 constexpr int HISTORY_DELETE_HOLD_MS = 700;
+constexpr uint32_t MIN_VALID_UNIX_TIME = 1704067200;  // 2024-01-01
 constexpr StrId WEEKDAY_IDS[] = {StrId::STR_SUN, StrId::STR_MON, StrId::STR_TUE, StrId::STR_WED,
                                  StrId::STR_THU, StrId::STR_FRI, StrId::STR_SAT};
 constexpr StrId HISTORY_MENU_TITLES[] = {StrId::STR_BOOK_HISTORY, StrId::STR_READING_METER};
@@ -47,7 +50,46 @@ std::string formatDuration(const uint32_t seconds) {
   if (hours == 0) return std::to_string(minutes) + tr(STR_READING_METER_MINUTES);
   return std::to_string(hours) + tr(STR_READING_METER_HOURS) + std::to_string(minutes) + tr(STR_READING_METER_MINUTES);
 }
+
+std::string formatFinishedDate(const uint32_t finishedAt) {
+  if (finishedAt < MIN_VALID_UNIX_TIME) return "";
+  const time_t timestamp = static_cast<time_t>(finishedAt);
+  struct tm localTime{};
+  localtime_r(&timestamp, &localTime);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%04d/%02d/%02d", localTime.tm_year + 1900, localTime.tm_mon + 1, localTime.tm_mday);
+  return buf;
+}
 }  // namespace
+
+void RecentBooksActivity::loadMeterData() {
+  meterSummary = READING_HISTORY.getSummary();
+  finishedBooks = READING_HISTORY.getFinishedBooks();
+  meterSummaryLoaded = true;
+}
+
+bool RecentBooksActivity::hasMeterDetailsPage() const {
+  const auto orientation = renderer.getOrientation();
+  const bool landscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
+                         orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+  return (usesCompactMeterLayout() || landscape) && meterSummary.hasCalendarTime;
+}
+
+int RecentBooksActivity::finishedBooksPerPage() const {
+  const auto layout = UiLayout::from(renderer);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const bool portraitInverted = renderer.getOrientation() == GfxRenderer::Orientation::PortraitInverted;
+  const int topHintGutter = portraitInverted ? metrics.buttonHintsHeight + metrics.verticalSpacing : 0;
+  const int headerY = layout.content.y + metrics.topPadding + topHintGutter;
+  const int bottomHints = layout.landscape ? 0 : metrics.buttonHintsHeight + metrics.verticalSpacing;
+  const int contentTop = headerY + metrics.headerHeight + metrics.verticalSpacing;
+  const int contentHeight = layout.content.y + layout.content.height - bottomHints - contentTop;
+  const int listTop = contentTop + 42;
+  const int lineHeight = std::max(18, renderer.getLineHeight(UI_10_FONT_ID));
+  const int rowHeight = lineHeight * 2 + 12;
+  const int availableHeight = std::max(rowHeight, contentTop + contentHeight - listTop);
+  return std::max(1, availableHeight / rowHeight);
+}
 
 void RecentBooksActivity::loadRecentBooks() {
   recentBooks.clear();
@@ -112,6 +154,7 @@ void RecentBooksActivity::onExit() {
   bookCacheStatuses.clear();
   bookDetailsLoaded.clear();
   bookListStatusIndex.clear();
+  finishedBooks.clear();
   booksLoaded = false;
   meterSummaryLoaded = false;
 }
@@ -169,8 +212,7 @@ void RecentBooksActivity::loop() {
         loadRecentBooks();
         booksLoaded = true;
       } else if (screen == Screen::Meter && !meterSummaryLoaded) {
-        meterSummary = READING_HISTORY.getSummary();
-        meterSummaryLoaded = true;
+        loadMeterData();
       }
       meterPage = MeterPage::Overview;
       requestUpdate();
@@ -186,13 +228,13 @@ void RecentBooksActivity::loop() {
       onSelectBook(recentBooks[selectorIndex].path);
       return;
     }
-    if (screen == Screen::Meter && usesCompactMeterLayout() && !meterSummary.hasCalendarTime) {
+    if (screen == Screen::Meter && meterPage == MeterPage::Overview && usesCompactMeterLayout() &&
+        !meterSummary.hasCalendarTime) {
       // These devices can start without calendar time. Let the reader recover calendar-based
       // statistics directly from the screen that explains why they are absent.
       startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                              [this](const ActivityResult&) {
-                               meterSummary = READING_HISTORY.getSummary();
-                               meterSummaryLoaded = true;
+                               loadMeterData();
                                meterPage = MeterPage::Overview;
                                requestUpdate();
                              });
@@ -211,24 +253,28 @@ void RecentBooksActivity::loop() {
 
   if (screen == Screen::Meter) {
     // X3 and Classic keep the overview readable by moving the graph and book
-    // ranking to a second page. Old X4 retains its full dashboard.
-    const auto orientation = renderer.getOrientation();
-    const bool landscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
-                           orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-    if ((usesCompactMeterLayout() || landscape) && meterSummary.hasCalendarTime) {
-      buttonNavigator.onNextRelease([this] {
-        if (meterPage == MeterPage::Overview) {
-          meterPage = MeterPage::Details;
-          requestUpdate();
-        }
-      });
-      buttonNavigator.onPreviousRelease([this] {
-        if (meterPage == MeterPage::Details) {
-          meterPage = MeterPage::Overview;
-          requestUpdate();
-        }
-      });
-    }
+    // ranking to a second page, followed by a single-page view-only list of
+    // recently finished books. Old X4 keeps its full overview dashboard and
+    // pages directly into the finished books list.
+    const bool hasDetails = hasMeterDetailsPage();
+    buttonNavigator.onNextRelease([this, hasDetails] {
+      if (meterPage == MeterPage::Overview) {
+        meterPage = hasDetails ? MeterPage::Details : MeterPage::Finished;
+        requestUpdate();
+      } else if (meterPage == MeterPage::Details) {
+        meterPage = MeterPage::Finished;
+        requestUpdate();
+      }
+    });
+    buttonNavigator.onPreviousRelease([this, hasDetails] {
+      if (meterPage == MeterPage::Finished) {
+        meterPage = hasDetails ? MeterPage::Details : MeterPage::Overview;
+        requestUpdate();
+      } else if (meterPage == MeterPage::Details) {
+        meterPage = MeterPage::Overview;
+        requestUpdate();
+      }
+    });
     return;
   }
 
@@ -284,6 +330,50 @@ void RecentBooksActivity::render(RenderLock&&) {
         menuIndex, [](int index) { return std::string(I18N.get(HISTORY_MENU_TITLES[index])); },
         [](int index) { return std::string(I18N.get(HISTORY_MENU_DESCRIPTIONS[index])); },
         [](int index) { return HISTORY_MENU_ICONS[index]; });
+  } else if (screen == Screen::Meter && meterPage == MeterPage::Finished) {
+    const size_t visibleCount = std::min(finishedBooks.size(), static_cast<size_t>(finishedBooksPerPage()));
+    std::string heading = std::string(tr(STR_READING_METER_FINISHED)) + " (";
+    if (visibleCount < finishedBooks.size()) {
+      heading += std::to_string(visibleCount) + "/";
+    }
+    heading += std::to_string(finishedBooks.size()) + tr(STR_READING_METER_BOOKS_UNIT) + ")";
+    drawCentered(UI_12_FONT_ID, contentTop + 4, heading.c_str());
+
+    const int lineHeight = std::max(18, renderer.getLineHeight(UI_10_FONT_ID));
+    if (finishedBooks.empty()) {
+      drawCentered(UI_10_FONT_ID, contentTop + contentHeight / 2 - lineHeight / 2,
+                   tr(STR_READING_METER_NO_FINISHED_BOOKS));
+    } else {
+      const int rowLeft = layout.content.x + metrics.contentSidePadding + 8;
+      const int rowRight = layout.content.x + layout.content.width - metrics.contentSidePadding - 8;
+      const int rowWidth = std::max(40, rowRight - rowLeft);
+      const int listTop = contentTop + 42;
+      const int rowHeight = lineHeight * 2 + 12;
+      for (size_t index = 0; index < visibleCount; ++index) {
+        const auto& book = finishedBooks[index];
+        const int rowY = listTop + static_cast<int>(index) * rowHeight;
+        renderer.drawLine(rowLeft, rowY, rowRight, rowY);
+
+        const std::string title = renderer.truncatedText(UI_10_FONT_ID, book.title.c_str(), rowWidth);
+        renderer.drawText(UI_10_FONT_ID, rowLeft, rowY + 4, title.c_str());
+
+        const int metaY = rowY + 4 + lineHeight + 2;
+        const std::string dateText = formatFinishedDate(book.finishedAt);
+        const std::string durationText =
+            book.seconds >= 60 ? formatDuration(book.seconds) : (dateText.empty() ? formatDuration(book.seconds) : "");
+        if (!dateText.empty()) {
+          renderer.drawText(UI_10_FONT_ID, rowLeft, metaY, dateText.c_str());
+        }
+        if (!durationText.empty()) {
+          const int durationWidth = renderer.getTextWidth(UI_10_FONT_ID, durationText.c_str());
+          renderer.drawText(UI_10_FONT_ID, rowRight - durationWidth, metaY, durationText.c_str());
+        }
+      }
+      const int bottomLineY = listTop + static_cast<int>(visibleCount) * rowHeight;
+      if (bottomLineY < contentTop + contentHeight) {
+        renderer.drawLine(rowLeft, bottomLineY, rowRight, bottomLineY);
+      }
+    }
   } else if (screen == Screen::Meter) {
     const auto& summary = meterSummary;
     const bool hasCalendarTime = summary.hasCalendarTime;
@@ -491,21 +581,20 @@ void RecentBooksActivity::render(RenderLock&&) {
   // Help text
   const char* backLabel =
       deleteMode != DeleteMode::None ? tr(STR_CANCEL) : (screen == Screen::Menu ? tr(STR_HOME) : tr(STR_BACK));
-  const bool meterTimeRecovery = screen == Screen::Meter && usesCompactMeterLayout() && !meterSummary.hasCalendarTime;
+  const bool meterTimeRecovery = screen == Screen::Meter && meterPage == MeterPage::Overview &&
+                                 usesCompactMeterLayout() && !meterSummary.hasCalendarTime;
   const char* confirmLabel =
       deleteMode != DeleteMode::None
           ? tr(STR_DELETE)
           : (screen == Screen::Menu ? tr(STR_SELECT)
                                     : (meterTimeRecovery ? tr(STR_READING_METER_SYNC_TIME)
                                                          : (screen == Screen::Meter ? "" : tr(STR_OPEN))));
-  const bool compactMeterPaging =
-      screen == Screen::Meter && (usesCompactMeterLayout() || layout.landscape) && meterSummary.hasCalendarTime;
-  const char* previousLabel = compactMeterPaging && meterPage == MeterPage::Details
-                                  ? tr(STR_PREVIOUS)
-                                  : (screen == Screen::Meter ? "" : tr(STR_DIR_UP));
-  const char* nextLabel = compactMeterPaging && meterPage == MeterPage::Overview
-                              ? tr(STR_NEXT)
-                              : (screen == Screen::Meter ? "" : tr(STR_DIR_DOWN));
+  const bool meterHasPrev =
+      screen == Screen::Meter && (meterPage == MeterPage::Details || meterPage == MeterPage::Finished);
+  const bool meterHasNext =
+      screen == Screen::Meter && (meterPage == MeterPage::Overview || meterPage == MeterPage::Details);
+  const char* previousLabel = screen == Screen::Meter ? (meterHasPrev ? tr(STR_PREVIOUS) : "") : tr(STR_DIR_UP);
+  const char* nextLabel = screen == Screen::Meter ? (meterHasNext ? tr(STR_NEXT) : "") : tr(STR_DIR_DOWN);
   const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, previousLabel, nextLabel);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
