@@ -374,11 +374,14 @@ void ReaderTestViewActivity::render(RenderLock&&) {
       renderer.setVerticalCharSpacing(direction.charSpacing);
       // Mirror ChapterHtmlSlimParser::addLineToPage(): in vertical writing,
       // the reader's line-spacing setting scales the column width, then adds
-      // the normal quarter-column gutter between adjacent columns.
+      // uniform ruby clearance and inter-column gutter across all columns.
       const int columnWidth =
           std::max(1, static_cast<int>(renderer.getLineHeight(fontId) * SETTINGS.getReaderLineCompression(true)));
       const int columnSpacing = columnWidth / 4;
-      int nextColumnX = left + contentWidth - columnWidth;
+      const int uniformRubyOverflow =
+          TextBlock::rubyFontId != 0 ? TextBlock::getVerticalRubyRightOverflow(renderer, fontId, columnWidth) : 0;
+      const int uniformColumnSpacing = std::max(columnSpacing, uniformRubyOverflow);
+      int nextColumnX = left + contentWidth - columnWidth - uniformRubyOverflow;
       bool firstColumn = true;
       for (const uint8_t sampleIndex : kSamplePages[samplePage]) {
         if (sampleIndex == 255 || nextColumnX < left) break;
@@ -390,29 +393,33 @@ void ReaderTestViewActivity::render(RenderLock&&) {
                                        return true;
                                      });
         for (auto& column : columns) {
-          int annotationRightInset = 0;
+          int extraAnnotationInset = 0;
           if (column->hasRuby() || column->hasEmphasis()) {
-            const int overflow = column->annotationRightOverflow(renderer, fontId, columnWidth);
-            // Match normal EPUB layout: the first column clears the page edge,
-            // while later columns reuse the configured inter-column spacing.
-            annotationRightInset = firstColumn ? overflow : std::max(0, overflow - columnSpacing);
+            const int actualOverflow = column->annotationRightOverflow(renderer, fontId, columnWidth);
+            extraAnnotationInset = firstColumn ? std::max(0, actualOverflow - uniformRubyOverflow)
+                                               : std::max(0, actualOverflow - uniformColumnSpacing);
           }
-          const int columnX = nextColumnX - annotationRightInset;
+          const int columnX = nextColumnX - extraAnnotationInset;
           if (columnX < left) break;
           placedBlocks.push_back({std::move(column), columnX, top});
           firstColumn = false;
-          nextColumnX = columnX - (columnWidth + columnSpacing);
+          nextColumnX = columnX - (columnWidth + uniformColumnSpacing);
         }
       }
     } else {
       const int bodyLineHeight = renderer.getLineHeight(fontId);
-      // Keep the preview's baseline advance and paragraph gap on the exact
-      // settings path used by ChapterHtmlSlimParser.  A sample item represents
-      // one EPUB <p>, so omitting extraParagraphSpacing made horizontal text
-      // look much tighter than the same text in the reader.
+      // Keep the preview's baseline advance, uniform ruby leading, and paragraph
+      // gap on the exact settings path used by ChapterHtmlSlimParser.  A sample
+      // item represents one EPUB <p>, so omitting extraParagraphSpacing made
+      // horizontal text look much tighter than the same text in the reader.
       const int lineAdvance = std::max(1, static_cast<int>(bodyLineHeight * SETTINGS.getReaderLineCompression(false)));
+      const int uniformRubyTopInset =
+          TextBlock::rubyFontId != 0 ? TextBlock::getHorizontalRubyTopInset(renderer, fontId) : 0;
+      const int uniformStep = std::max(lineAdvance, bodyLineHeight + uniformRubyTopInset);
       const int paragraphGap = (lineAdvance * static_cast<int>(direction.extraParagraphSpacing)) / 6;
+      const int lineFitHeight = TextBlock::rubyFontId != 0 ? std::max(lineAdvance, bodyLineHeight) : lineAdvance;
       int y = top;
+      bool firstLine = true;
       for (const uint8_t sampleIndex : kSamplePages[samplePage]) {
         if (sampleIndex == 255) break;
         ParsedText sample = makeSampleLine(direction, sampleIndex);
@@ -423,18 +430,21 @@ void ReaderTestViewActivity::render(RenderLock&&) {
                                        return true;
                                      });
         for (auto& line : lines) {
-          if (line->hasRuby() || line->hasEmphasis()) {
-            const int annotationInset = line->annotationTopInset(renderer, fontId);
-            // The configured line spacing already creates part of this clearance.
-            // Add only the missing amount, exactly as normal EPUB page layout does.
-            const int existingLeading = std::max(0, lineAdvance - bodyLineHeight);
-            y += (y == top) ? annotationInset : std::max(0, annotationInset - existingLeading);
+          const int actualRequiredBodyY =
+              (line->hasRuby() || line->hasEmphasis()) ? line->annotationTopInset(renderer, fontId) : 0;
+          int rubyTopInset = 0;
+          if (firstLine) {
+            rubyTopInset = std::max(uniformRubyTopInset, actualRequiredBodyY);
+          } else if (actualRequiredBodyY > 0) {
+            const int existingLeading = std::max(0, uniformStep - bodyLineHeight);
+            rubyTopInset = std::max(0, actualRequiredBodyY - existingLeading);
           }
-          if (y + bodyLineHeight > bottom) break;
-          placedBlocks.push_back({std::move(line), left, y});
-          y += lineAdvance;
+          if (y + rubyTopInset + lineFitHeight > bottom) break;
+          placedBlocks.push_back({std::move(line), left, y + rubyTopInset});
+          firstLine = false;
+          y += rubyTopInset + uniformStep;
         }
-        if (y + bodyLineHeight > bottom) break;
+        if (y + lineFitHeight > bottom) break;
         // Match ChapterHtmlSlimParser::makePages(), which applies the reader
         // setting after each paragraph rather than after every wrapped line.
         y += paragraphGap;

@@ -270,7 +270,8 @@ bool collectSectionFontCodepoints(const std::string& htmlPath, std::string& uniq
 // 161: Keep a visible gap between adjacent horizontal ruby glyphs.
 // 162: Fit vertical ruby using the same measured height as drawing.
 // 163: Keep a halfwidth closing parenthesis off the next line or column head.
-constexpr uint8_t SECTION_FILE_VERSION = 163;
+// 164: Unify ruby line spacing, improve vertical kinsoku/justification, and split group ruby.
+constexpr uint8_t SECTION_FILE_VERSION = 164;
 // Minimum free heap required before attempting to build section pages.
 // Section building involves heavy allocations (Page, TextBlock, PageLine, etc.)
 // and on ESP32 without C++ exceptions, allocation failure calls abort().
