@@ -22,6 +22,7 @@ class GfxRenderer {
   int getEllipsisDigitTightening(int, int cjkAdvance) const {
     return VerticalTextUtils::ellipsisDigitTightening(fontPath, cjkAdvance);
   }
+  bool isBizudFont(int) const { return fontPath != nullptr && std::strstr(fontPath, "BIZUD") != nullptr; }
   bool isSdCardFont(int) const { return sd; }
   void ensureSdCardFontReady(int, const char*, uint8_t) const {
     if (exhaustPrewarm) ESP.free = ESP.largest = 512;

@@ -2610,6 +2610,15 @@ int GfxRenderer::getEllipsisDigitTightening(const int fontId, const int cjkAdvan
   return VerticalTextUtils::ellipsisDigitTightening(path, cjkAdvance);
 }
 
+bool GfxRenderer::isBizudFont(const int fontId) const {
+  const auto it = sdCardFonts_.find(fontId);
+  if (it != sdCardFonts_.end() && it->second != nullptr) {
+    const char* path = it->second->getFilePath();
+    if (path != nullptr && std::strstr(path, "BIZUD") != nullptr) return true;
+  }
+  return false;
+}
+
 void GfxRenderer::drawTextSideways(const int fontId, const int x, const int y, const char* text, const bool black,
                                    const EpdFontFamily::Style style, const int columnWidth) const {
   if (text == nullptr || *text == '\0') return;

@@ -86,6 +86,29 @@ void TextBlock::appendRubyText(std::string& out) const {
   }
 }
 
+namespace {
+// BIZUD and similar compact-metric Japanese fonts have lineHeight ≈ em advance,
+// so ruby belongs directly outside the full body cell. Noto/Zen carry taller
+// vertical line metrics and wider side bearings, so their ruby sits closer to
+// the nominal cell box. Check font identity and compact SD metric ratios across
+// all font sizes instead of hardcoding 14pt (29/17) only.
+bool isBizudLikeRubyFont(const GfxRenderer& renderer, const int bodyFontId, const int bodyMetric,
+                         const int rubyMetric) {
+  if (renderer.isBizudFont(bodyFontId)) return true;
+  if (renderer.isSdCardFont(bodyFontId) && TextBlock::rubyFontId != 0) {
+    const int bodyAdvance = renderer.getTextAdvanceX(bodyFontId, "\xe4\xb8\x80", EpdFontFamily::REGULAR);
+    const int bodyLineHeight = renderer.getLineHeight(bodyFontId);
+    const int rubyAdvance = renderer.getTextAdvanceX(TextBlock::rubyFontId, "\xe3\x81\x82", EpdFontFamily::REGULAR);
+    const int rubyLineHeight = renderer.getLineHeight(TextBlock::rubyFontId);
+    if (bodyAdvance > 0 && bodyLineHeight > 0 && rubyAdvance > 0 && rubyLineHeight > 0 &&
+        bodyLineHeight * 100 <= bodyAdvance * 115 && rubyLineHeight * 100 <= rubyAdvance * 120) {
+      return true;
+    }
+  }
+  return bodyMetric == 29 && rubyMetric == 17;
+}
+}  // namespace
+
 int TextBlock::getVerticalRubyRightOverflow(const GfxRenderer& renderer, const int bodyFontId,
                                             const int layoutColumnWidth) {
   if (rubyFontId == 0) return 0;
@@ -93,7 +116,7 @@ int TextBlock::getVerticalRubyRightOverflow(const GfxRenderer& renderer, const i
   int bodyColumnWidth = renderer.getTextAdvanceX(bodyFontId, "\xe4\xb8\x80", EpdFontFamily::REGULAR);
   if (bodyColumnWidth <= 0) bodyColumnWidth = renderer.getLineHeight(bodyFontId);
   const int rubyColumnWidth = renderer.getLineHeight(rubyFontId);
-  const bool isBizudLikeFont = bodyColumnWidth == 29 && rubyColumnWidth == 17;
+  const bool isBizudLikeFont = isBizudLikeRubyFont(renderer, bodyFontId, bodyColumnWidth, rubyColumnWidth);
   const int gap = isBizudLikeFont ? 2 : 1;
   const int rubyBaseOffset = isBizudLikeFont ? bodyColumnWidth : bodyColumnWidth * 70 / 100;
   const int occupiedRight = rubyBaseOffset + gap + rubyColumnWidth;
@@ -105,7 +128,7 @@ int TextBlock::getHorizontalRubyTopInset(const GfxRenderer& renderer, const int 
 
   const int bodyLineHeight = renderer.getLineHeight(bodyFontId);
   const int rubyLineHeight = renderer.getLineHeight(rubyFontId);
-  const bool isBizudLikeFont = bodyLineHeight == 29 && rubyLineHeight == 17;
+  const bool isBizudLikeFont = isBizudLikeRubyFont(renderer, bodyFontId, bodyLineHeight, rubyLineHeight);
   const int gap = isBizudLikeFont ? 2 : 1;
   const int rubyBaseOffset = isBizudLikeFont ? bodyLineHeight : bodyLineHeight * 70 / 100;
   constexpr int rubyViewportSafety = 2;
@@ -540,9 +563,9 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
 #endif
         const int rubyColumnWidth = renderer.getLineHeight(rubyFontId);
 
-        // BIZUD系は列幅が大きく、従来位置でちょうどよい。
-        // その他SDフォントは columnWidth のままだと離れすぎるため本文側へ寄せる。
-        const bool isBizudLikeFont = (columnWidth == 29 && rubyColumnWidth == 17);
+        // BIZUD系は列幅・行高が詰まっており、全サイズで親文字セルの外側基準にする。
+        // Noto/Zenなど上下余白・サイドベアリングの大きいフォントは本文側へ寄せる。
+        const bool isBizudLikeFont = isBizudLikeRubyFont(renderer, effectiveFontId, columnWidth, rubyColumnWidth);
 
         const int gap = isBizudLikeFont ? 2 : 1;
         const int rubyBaseOffset = isBizudLikeFont ? columnWidth : columnWidth * 70 / 100;
@@ -565,6 +588,31 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
         const int maxRubyX = std::max(minRubyX, renderer.getScreenWidth() - rubyColumnWidth);
         const int rubyX = std::clamp(rightBaseX + rubyOffsetX, minRubyX, maxRubyX);
 
+        size_t rubyBaseEnd = i;
+        while (rubyBaseEnd + 1 < rubyTexts.size() && rubyBaseEnd + 1 < wordYpos.size() &&
+               isRubyContinuation(rubyTexts[rubyBaseEnd + 1])) {
+          ++rubyBaseEnd;
+        }
+        const int lastBaseFontId =
+            !wordFontIds.empty() && wordFontIds[rubyBaseEnd] != 0 ? wordFontIds[rubyBaseEnd] : effectiveFontId;
+        const auto lastBaseStyle =
+            static_cast<EpdFontFamily::Style>(wordStyles[rubyBaseEnd] & EpdFontFamily::BOLD_ITALIC);
+        int lastBaseHeight = renderer.getLineHeight(lastBaseFontId);
+        if (rubyBaseEnd < words.size()) {
+          const auto* lp = reinterpret_cast<const unsigned char*>(words[rubyBaseEnd].c_str());
+          const uint32_t lastFirstCp = utf8NextCodepoint(&lp);
+          const bool lastSingleCell = lastFirstCp != 0 && *lp == '\0' && lastFirstCp != 0xFF1D &&
+                                      VerticalTextUtils::isVerticalGlyphCell(lastFirstCp);
+          const bool lastTcy =
+              VerticalTextUtils::classifyTateChuYoko(words[rubyBaseEnd].c_str(), tateChuYokoMaxDigits) !=
+              VerticalTextUtils::TateChuYokoKind::None;
+          if (!lastSingleCell && !lastTcy) {
+            const int measured = renderer.getTextAdvanceX(lastBaseFontId, words[rubyBaseEnd].c_str(), lastBaseStyle);
+            if (measured > 0) lastBaseHeight = measured;
+          }
+        }
+        const int baseHeight = (wordYpos[rubyBaseEnd] - wordYpos[i]) + lastBaseHeight;
+
         const bool rubyIsAsciiWord = VerticalTextUtils::isAsciiAlphabeticWord(rubyTexts[i].c_str());
         const int rubyNaturalHeight =
             rubyIsAsciiWord
@@ -576,7 +624,9 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
         const int maxRubyY =
             viewportHeight > 0 ? std::max(minRubyY, viewportTop + viewportHeight - rubyTextHeight - rubyViewportSafety)
                                : INT_MAX;
-        int rubyY = std::clamp(wy + rubyOffsetY, minRubyY, maxRubyY);
+        // Center ruby vertically over its complete base-text span, matching horizontal ruby centering.
+        const int centeredRubyY = wy + (baseHeight - rubyTextHeight) / 2;
+        int rubyY = std::clamp(centeredRubyY + rubyOffsetY, minRubyY, maxRubyY);
         if (rubyY < nextVerticalRubyY) {
           rubyY = std::min(nextVerticalRubyY, maxRubyY);
         }
@@ -630,8 +680,8 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
         const int rubyLineHeight = renderer.getLineHeight(rubyFontId);
 
         // Mirror the vertical ruby spacing correction onto the horizontal cross-axis.
-        // BIZUD-like metrics keep the original separation; other SD fonts move closer to the body text.
-        const bool isBizudLikeFont = (bodyLineHeight == 29 && rubyLineHeight == 17);
+        // BIZUD-like metrics keep the original separation across all sizes; other SD fonts move closer to the body.
+        const bool isBizudLikeFont = isBizudLikeRubyFont(renderer, effectiveFontId, bodyLineHeight, rubyLineHeight);
         const int gap = isBizudLikeFont ? 2 : 1;
         const int rubyBaseOffset = isBizudLikeFont ? bodyLineHeight : bodyLineHeight * 70 / 100;
         constexpr int rubyViewportSafety = 2;

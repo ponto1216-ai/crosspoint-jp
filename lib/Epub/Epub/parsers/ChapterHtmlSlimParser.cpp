@@ -1033,9 +1033,15 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     }
                     // Image dimensions are already clamped to the viewport.
                     // Leave one column and its gutter for the following text.
-                    // Keep the normal column gutter plus a small visual gap
-                    // before the body column (and its right-side ruby) starts.
-                    self->currentPageNextX = xPos - columnSpacing - columnWidth - 2;
+                    // Keep the normal (or ruby-aware) column gutter plus a small
+                    // visual gap before the body column (and its right-side ruby) starts.
+                    const int imageColumnGutter =
+                        TextBlock::rubyFontId != 0
+                            ? std::max(columnSpacing,
+                                       TextBlock::getVerticalRubyRightOverflow(self->renderer, self->fontId,
+                                                                               columnWidth))
+                            : columnSpacing;
+                    self->currentPageNextX = xPos - imageColumnGutter - columnWidth - 2;
                   }
                   imageY = std::max(0, (self->viewportHeight - displayHeight) / 2);
                 } else {
@@ -2288,6 +2294,13 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     const int columnWidth = lineHeight;
     // Preserve the common quarter-width gutter for ordinary columns.
     const int columnSpacing = columnWidth / 4;
+    // When ruby display is enabled, reserve uniform ruby clearance for the
+    // first column and between all columns so annotated and plain columns keep
+    // identical pitch and consistent right-edge alignment across pages.
+    const int uniformRubyOverflow =
+        TextBlock::rubyFontId != 0 ? TextBlock::getVerticalRubyRightOverflow(renderer, effectiveFontId, columnWidth)
+                                   : 0;
+    const int uniformColumnSpacing = std::max(columnSpacing, uniformRubyOverflow);
 
     if (!currentPage) {
       currentPage.reset(new (std::nothrow) Page());
@@ -2295,21 +2308,23 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
         lowMemoryAbortRequested = true;
         return false;
       }
-      currentPageNextX = viewportWidth - columnWidth;  // start from right edge
+      currentPageNextX = viewportWidth - columnWidth - uniformRubyOverflow;  // start from right edge
+    } else if (currentPage->elements.empty()) {
+      currentPageNextX = viewportWidth - columnWidth - uniformRubyOverflow;
     }
 
-    const auto rubyRightInset = [&]() {
-      if (!text->hasRuby() && !text->hasEmphasis()) return 0;
-      // Ruby is placed on the right of its base. Reserve only the part that
-      // extends beyond the body column. Configured column spacing already
-      // provides clearance between columns, so add only the missing amount;
-      // the first column still has to clear the physical page edge entirely.
-      const int overflow = text->annotationRightOverflow(renderer, effectiveFontId, columnWidth);
-      if (!currentPage || currentPage->elements.empty()) return overflow;
-      return std::max(0, overflow - columnSpacing);
+    const int actualOverflow = (text->hasRuby() || text->hasEmphasis())
+                                   ? text->annotationRightOverflow(renderer, effectiveFontId, columnWidth)
+                                   : 0;
+    const auto extraAnnotationInset = [&]() {
+      if (actualOverflow <= 0) return 0;
+      if (!currentPage || currentPage->elements.empty()) {
+        return std::max(0, actualOverflow - uniformRubyOverflow);
+      }
+      return std::max(0, actualOverflow - uniformColumnSpacing);
     };
 
-    int columnX = currentPageNextX - rubyRightInset();
+    int columnX = currentPageNextX - extraAnnotationInset();
     if (columnX < 0) {
       // Page full — emit and start new page
       completeCurrentPage();
@@ -2318,8 +2333,8 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
         lowMemoryAbortRequested = true;
         return false;
       }
-      currentPageNextX = viewportWidth - columnWidth;
-      columnX = currentPageNextX - rubyRightInset();
+      currentPageNextX = viewportWidth - columnWidth - uniformRubyOverflow;
+      columnX = currentPageNextX - extraAnnotationInset();
     }
 
     // Track cumulative words for footnote assignment
@@ -2334,9 +2349,16 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     // Column x-position, y=0 (column starts at top)
     pageLine->xPos = static_cast<int16_t>(columnX);
     currentPage->elements.push_back(std::move(pageLine));
-    currentPageNextX = columnX - (columnWidth + columnSpacing);
+    currentPageNextX = columnX - (columnWidth + uniformColumnSpacing);
   } else {
-    // Horizontal mode: lines placed top-to-bottom (existing logic)
+    // Horizontal mode: lines placed top-to-bottom
+    const int bodyLineHeight = renderer.getLineHeight(effectiveFontId);
+    const int uniformRubyTopInset =
+        TextBlock::rubyFontId != 0 ? TextBlock::getHorizontalRubyTopInset(renderer, effectiveFontId) : 0;
+    const int uniformStep = std::max(lineHeight, bodyLineHeight + uniformRubyTopInset);
+    const int actualRequiredBodyY =
+        (text->hasRuby() || text->hasEmphasis()) ? text->annotationTopInset(renderer, effectiveFontId) : 0;
+
     if (!currentPage) {
       currentPage.reset(new (std::nothrow) Page());
       if (!currentPage) {
@@ -2347,25 +2369,26 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     }
 
     int rubyTopInset = 0;
-    if (text->hasRuby() || text->hasEmphasis()) {
-      const int requiredBodyY = text->annotationTopInset(renderer, effectiveFontId);
-      const bool followsImage =
-          !currentPage->elements.empty() && currentPage->elements.back()->getTag() == TAG_PageImage;
-      // Configured line spacing already contributes leading between body
-      // lines. An image provides no text leading, so the following annotated
-      // line must reserve its full ruby/emphasis clearance above the body.
-      if (currentPage->elements.empty()) {
-        rubyTopInset = std::max(0, requiredBodyY - currentPageNextY);
-      } else if (followsImage) {
-        rubyTopInset = requiredBodyY + 2;
-      } else {
-        const int bodyLineHeight = renderer.getLineHeight(effectiveFontId);
-        const int existingLeading = std::max(0, lineHeight - bodyLineHeight);
-        rubyTopInset = std::max(0, requiredBodyY - existingLeading);
-      }
+    const bool followsNonText =
+        !currentPage->elements.empty() && currentPage->elements.back()->getTag() != TAG_PageLine;
+    if (currentPage->elements.empty()) {
+      // Reserve uniform top clearance on the first line when ruby is enabled so
+      // pages start at a consistent Y whether or not the first line has ruby.
+      rubyTopInset = std::max(0, std::max(uniformRubyTopInset, actualRequiredBodyY) - currentPageNextY);
+    } else if (followsNonText) {
+      // Images and tables provide no text leading, so reserve full annotation clearance.
+      const int required = std::max(uniformRubyTopInset, actualRequiredBodyY);
+      rubyTopInset = required > 0 ? required + 2 : 0;
+    } else if (actualRequiredBodyY > 0) {
+      // Normal lines advance by uniformStep, which already includes at least
+      // uniformRubyTopInset of leading; add extra inset only when combined
+      // emphasis+ruby exceeds that uniform leading.
+      const int existingLeading = std::max(0, uniformStep - bodyLineHeight);
+      rubyTopInset = std::max(0, actualRequiredBodyY - existingLeading);
     }
 
-    if (currentPageNextY + rubyTopInset + lineHeight > viewportHeight) {
+    const int lineFitHeight = TextBlock::rubyFontId != 0 ? std::max(lineHeight, bodyLineHeight) : lineHeight;
+    if (currentPageNextY + rubyTopInset + lineFitHeight > viewportHeight) {
       completeCurrentPage();
       currentPage.reset(new (std::nothrow) Page());
       if (!currentPage) {
@@ -2373,7 +2396,7 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
         return false;
       }
       currentPageNextY = 0;
-      rubyTopInset = (text->hasRuby() || text->hasEmphasis()) ? text->annotationTopInset(renderer, effectiveFontId) : 0;
+      rubyTopInset = std::max(uniformRubyTopInset, actualRequiredBodyY);
     }
 
     // Track cumulative words for footnote assignment
@@ -2389,7 +2412,7 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     pageLine->xPos = xOffset;
     pageLine->yPos = static_cast<int16_t>(currentPageNextY + rubyTopInset);
     currentPage->elements.push_back(std::move(pageLine));
-    currentPageNextY += rubyTopInset + lineHeight;
+    currentPageNextY += rubyTopInset + uniformStep;
   }
   return !lowMemoryAbortRequested;
 }
