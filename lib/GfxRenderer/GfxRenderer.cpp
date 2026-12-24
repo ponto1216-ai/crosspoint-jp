@@ -297,6 +297,26 @@ void GfxRenderer::FrameBufferLoan::end() {
   }
 }
 
+uint8_t* GfxRenderer::lendFrameBufferForTls(uint32_t* sizeOut) {
+#ifndef SIMULATOR
+  uint8_t* storage = display.lendFrameBufferStorage(sizeOut);
+  if (storage != nullptr) {
+    frameBuffer = nullptr;
+  }
+  return storage;
+#else
+  if (sizeOut != nullptr) *sizeOut = 0;
+  return nullptr;
+#endif
+}
+
+void GfxRenderer::returnFrameBufferFromTls() {
+#ifndef SIMULATOR
+  display.returnFrameBufferStorage();
+  frameBuffer = display.getFrameBuffer();
+#endif
+}
+
 void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
   auto result = fontMap.insert({fontId, font});
   if (!result.second) {

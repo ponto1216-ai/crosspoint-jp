@@ -291,6 +291,8 @@ class GfxRenderer {
 
   void releaseFrameBufferForBuild();
   bool restoreFrameBufferAfterBuild();
+  uint8_t* lendFrameBufferForTls(uint32_t* sizeOut);
+  void returnFrameBufferFromTls();
   bool hasFrameBuffer() const { return frameBuffer != nullptr; }
 
   class FrameBufferLoan {
