@@ -1140,7 +1140,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     if (self->lowMemoryAbortRequested) return;
     self->inRuby = true;
     self->rubyStartWordIndex = self->currentTextBlock ? static_cast<int>(self->currentTextBlock->size()) : 0;
+    self->rubySegmentStartWordIndex = self->rubyStartWordIndex;
+    self->inRubyBaseTag = false;
+    self->rubyBaseTagStartWordIndex = -1;
     self->rubyTextBuffer.clear();
+    self->rubyBaseSpans.clear();
+    self->rubyRtTexts.clear();
     self->collectingRubyText = false;
     self->depth += 1;
     return;
@@ -1149,6 +1154,15 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   if (strcmp(name, "rb") == 0) {
     // <rb> is ruby base text. Treat it as normal text inside <ruby>.
     self->flushPartWordBuffer();
+    if (self->inRuby && self->currentTextBlock) {
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (self->rubySegmentStartWordIndex >= 0 && currentWordCount > self->rubySegmentStartWordIndex) {
+        self->rubyBaseSpans.push_back({self->rubySegmentStartWordIndex, currentWordCount});
+        self->rubySegmentStartWordIndex = currentWordCount;
+      }
+      self->inRubyBaseTag = true;
+      self->rubyBaseTagStartWordIndex = currentWordCount;
+    }
     // Like <ruby>, <rb> bypasses generic inline style handling. This lets an
     // EPUB style either the complete ruby base or one part of a multi-rb base.
     if (cssStyle.hasFontWeight() || cssStyle.hasFontStyle() || cssStyle.hasTextDecoration()) {
@@ -1177,6 +1191,14 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   if (strcmp(name, "rt") == 0) {
     // <rt> is ruby annotation text.
     self->flushPartWordBuffer();
+    if (self->inRuby && self->currentTextBlock) {
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (self->rubySegmentStartWordIndex >= 0 && currentWordCount > self->rubySegmentStartWordIndex) {
+        self->rubyBaseSpans.push_back({self->rubySegmentStartWordIndex, currentWordCount});
+        self->rubySegmentStartWordIndex = currentWordCount;
+      }
+    }
+    self->rubyTextBuffer.clear();
     self->collectingRubyText = true;
     self->depth += 1;
     return;
@@ -1952,12 +1974,25 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
   // elements must not decrement it a second time: doing so prevents an
   // enclosing inline element such as <b> from finding its style-stack entry.
   if (strcmp(name, "rt") == 0) {
+    if (self->inRuby && self->collectingRubyText) {
+      self->rubyRtTexts.push_back(std::move(self->rubyTextBuffer));
+      self->rubyTextBuffer.clear();
+    }
     self->collectingRubyText = false;
     return;
   }
 
   if (strcmp(name, "rb") == 0) {
     self->flushPartWordBuffer();
+    if (self->inRuby && self->inRubyBaseTag && self->currentTextBlock) {
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (self->rubyBaseTagStartWordIndex >= 0 && currentWordCount > self->rubyBaseTagStartWordIndex) {
+        self->rubyBaseSpans.push_back({self->rubyBaseTagStartWordIndex, currentWordCount});
+      }
+      self->rubySegmentStartWordIndex = currentWordCount;
+      self->inRubyBaseTag = false;
+      self->rubyBaseTagStartWordIndex = -1;
+    }
     if (!self->inlineStyleStack.empty() && self->inlineStyleStack.back().rubyBaseTagStyle) {
       self->inlineStyleStack.pop_back();
       self->updateEffectiveInlineStyle();
@@ -1969,45 +2004,51 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     return;
   }
 
-  if (strcmp(name, "ruby") == 0 && self->inRuby && self->currentTextBlock) {
-    self->flushPartWordBuffer();
+  if (strcmp(name, "ruby") == 0 && self->inRuby) {
+    if (self->currentTextBlock) {
+      self->flushPartWordBuffer();
 
-    const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
-    const int baseWordCount = currentWordCount - self->rubyStartWordIndex;
-
-    if (baseWordCount > 0 && !self->rubyTextBuffer.empty()) {
-      // Count UTF-8 characters in ruby text
-      std::vector<size_t> charOffsets;
-      const char* p = self->rubyTextBuffer.c_str();
-
-      while (*p) {
-        charOffsets.push_back(p - self->rubyTextBuffer.c_str());
-
-        if ((*p & 0x80) == 0) {
-          p += 1;
-        } else if ((*p & 0xE0) == 0xC0) {
-          p += 2;
-        } else if ((*p & 0xF0) == 0xE0) {
-          p += 3;
-        } else {
-          p += 4;
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (!self->rubyRtTexts.empty()) {
+        if (!self->rubyBaseSpans.empty() && self->rubyBaseSpans.size() == self->rubyRtTexts.size()) {
+          // Monoruby / paired <rb><rt> segments: assign each <rt> to its own
+          // base span so line/column breaks can occur naturally between pairs.
+          for (size_t i = 0; i < self->rubyBaseSpans.size(); ++i) {
+            const auto& span = self->rubyBaseSpans[i];
+            const int baseCount = span.endWord - span.startWord;
+            if (span.startWord >= 0 && baseCount > 0 && span.endWord <= currentWordCount &&
+                !self->rubyRtTexts[i].empty()) {
+              self->currentTextBlock->setRubyForWordAt(static_cast<size_t>(span.startWord), self->rubyRtTexts[i],
+                                                       static_cast<size_t>(baseCount));
+            }
+          }
+        } else if (self->rubyStartWordIndex >= 0) {
+          // Group ruby fallback when <rb> and <rt> counts differ.
+          int groupEnd = currentWordCount;
+          if (!self->rubyBaseSpans.empty() && self->rubyBaseSpans.back().endWord > self->rubyStartWordIndex &&
+              self->rubyBaseSpans.back().endWord <= currentWordCount) {
+            groupEnd = self->rubyBaseSpans.back().endWord;
+          }
+          const int baseWordCount = groupEnd - self->rubyStartWordIndex;
+          std::string combinedRuby;
+          for (const auto& rt : self->rubyRtTexts) combinedRuby += rt;
+          if (baseWordCount > 0 && !combinedRuby.empty()) {
+            self->currentTextBlock->setRubyForWordAt(static_cast<size_t>(self->rubyStartWordIndex), combinedRuby,
+                                                     static_cast<size_t>(baseWordCount));
+          }
         }
       }
-
-      charOffsets.push_back(self->rubyTextBuffer.size());
-      const int rubyCharCount = static_cast<int>(charOffsets.size() - 1);
-
-      // ルビを親文字ごとに分割せず、親文字の先頭にまとめて付ける。
-      // 分割方式だと「スター」が「ス」「タ」のように欠けたり、
-      // 親文字数とのズレで一部ルビが表示されないことがある。
-      self->currentTextBlock->setRubyForWordAt(self->rubyStartWordIndex, self->rubyTextBuffer,
-                                               static_cast<size_t>(baseWordCount));
     }
 
     self->collectingRubyText = false;
     self->inRuby = false;
+    self->inRubyBaseTag = false;
     self->rubyStartWordIndex = -1;
+    self->rubySegmentStartWordIndex = -1;
+    self->rubyBaseTagStartWordIndex = -1;
     self->rubyTextBuffer.clear();
+    self->rubyBaseSpans.clear();
+    self->rubyRtTexts.clear();
 
     if (!self->inlineStyleStack.empty() && self->inlineStyleStack.back().rubyTagStyle) {
       self->inlineStyleStack.pop_back();

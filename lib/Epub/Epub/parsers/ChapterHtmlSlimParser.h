@@ -72,10 +72,19 @@ class ChapterHtmlSlimParser {
   int16_t currentPageNextY = 0;
   int16_t currentPageNextX = 0;  // vertical mode: next column x position (decreases right-to-left)
   // Ruby text state
+  struct RubyBaseSpan {
+    int startWord = 0;
+    int endWord = 0;
+  };
   bool inRuby = false;
   int rubyStartWordIndex = -1;
+  int rubySegmentStartWordIndex = -1;
+  bool inRubyBaseTag = false;
+  int rubyBaseTagStartWordIndex = -1;
   bool collectingRubyText = false;
   std::string rubyTextBuffer;
+  std::vector<RubyBaseSpan> rubyBaseSpans;
+  std::vector<std::string> rubyRtTexts;
   int fontId;
   int headingFontIds[6] = {0, 0, 0, 0, 0, 0};  // per heading level (h1-h6), 0 = use page fontId
   int cssBodyFontIds[4] = {0, 0, 0, 0};        // reader family at each supported body size

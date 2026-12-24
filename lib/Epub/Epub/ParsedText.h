@@ -56,19 +56,31 @@ class ParsedText {
   void consumePrefix(size_t count);
   std::unique_ptr<TextBlock> prepareBlock(size_t start, size_t end, bool vertical);
 
+  struct RubySplitPlan {
+    size_t rubyStart = 0;
+    size_t splitAt = 0;
+    std::string firstRuby;
+    std::string secondRuby;
+  };
+
   void applyParagraphIndent();
+  size_t trySplitHorizontalRubyGroup(size_t lineStart, size_t overflowIndex, int lineWidth, int effectivePageWidth,
+                                     int spaceWidth, const GfxRenderer& renderer,
+                                     const std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
+                                     std::vector<RubySplitPlan>& rubySplits);
   std::vector<size_t> computeLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth, int spaceWidth,
                                         std::vector<uint16_t>& wordWidths, std::vector<bool>& continuesVec,
-                                        std::vector<bool>& wordIsCjkVec);
+                                        std::vector<bool>& wordIsCjkVec, std::vector<RubySplitPlan>& rubySplits);
   std::vector<size_t> computeHyphenatedLineBreaks(const GfxRenderer& renderer, int fontId, int pageWidth,
                                                   int spaceWidth, std::vector<uint16_t>& wordWidths,
-                                                  std::vector<bool>& continuesVec, std::vector<bool>& wordIsCjkVec);
+                                                  std::vector<bool>& continuesVec, std::vector<bool>& wordIsCjkVec,
+                                                  std::vector<RubySplitPlan>& rubySplits);
   bool hyphenateWordAtIndex(size_t wordIndex, int availableWidth, const GfxRenderer& renderer, int fontId,
                             std::vector<uint16_t>& wordWidths, bool allowFallbackBreaks,
                             std::vector<bool>* continuesVec = nullptr, std::vector<bool>* wordIsCjkVec = nullptr);
   void extractLine(size_t breakIndex, int pageWidth, int spaceWidth, const std::vector<uint16_t>& wordWidths,
                    const std::vector<bool>& continuesVec, const std::vector<bool>& wordIsCjkVec,
-                   const std::vector<size_t>& lineBreakIndices,
+                   const std::vector<size_t>& lineBreakIndices, const std::vector<RubySplitPlan>& rubySplits,
                    const std::function<bool(std::unique_ptr<TextBlock>)>& processLine, const GfxRenderer& renderer,
                    int fontId);
   std::vector<uint16_t> calculateWordWidths(const GfxRenderer& renderer, int fontId);
