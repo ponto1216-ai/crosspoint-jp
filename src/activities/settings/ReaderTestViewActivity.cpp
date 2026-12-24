@@ -27,146 +27,159 @@
 
 namespace {
 
+BlockStyle makeSampleBlockStyle(const DirectionSettings& settings) {
+  BlockStyle style;
+  style.textAlignDefined = true;
+  style.alignment = (settings.paragraphAlignment == static_cast<uint8_t>(CssTextAlign::None))
+                        ? CssTextAlign::Justify
+                        : static_cast<CssTextAlign>(settings.paragraphAlignment);
+  return style;
+}
+
 // This uses the reader's layout and ruby renderer, not a UI-font mock-up.
-// Keep nine short paragraphs/columns so the result can be compared directly
-// with a real EPUB page: ruby and non-ruby rows must coexist on one screen.
-ParsedText makeSampleLine(const DirectionSettings& settings, const size_t sampleIndex) {
-  struct SampleLine {
-    const char* number;
-    const char* ruby;
-    bool hasRuby;
-    const char* suffix;
+// Keep ruby, non-ruby, monoruby, group ruby, emphasis, and kinsoku samples on
+// screen so every reading setting can be verified directly against real EPUBs.
+ParsedText makeSampleLine(const DirectionSettings& settings, const size_t sampleIndex, std::string& regularGlyphs,
+                          std::string& boldGlyphs) {
+  ParsedText parsed(settings.hyphenationEnabled != 0, makeSampleBlockStyle(settings), settings.firstLineIndent != 0,
+                    settings.tateChuYokoMaxDigits);
+  const auto add = [&parsed, &regularGlyphs](const char* body) {
+    parsed.addWord(body, EpdFontFamily::REGULAR);
+    regularGlyphs += body;
   };
-  static constexpr SampleLine kLines[] = {
-      {"一", "だいいちれつ", true, "の本文です。"},
-      {"二", "", false, "（ABC 12 123ー）です。"},
-      {"三", "", false, "は圏点確認です。"},
-      {"四", "だいよんれつ", true, "はルビ・圏点併用です。"},
-      {"五", "", false, "は太字確認です。"},
-      {"六", "", false, "は通常本文です。"},
-      {"七", "だいななれつ", true,
-       "の本文です。これは改行位置を確認するための長い文章です。表示設定による行送りと余白も確認します。"},
-      {"八", "", false, "はルビなし本文です。"},
-      {"九", "", false, "『春夏秋冬』です。"},
+  const auto addBold = [&parsed, &boldGlyphs](const char* body) {
+    parsed.addWord(body, EpdFontFamily::BOLD);
+    boldGlyphs += body;
   };
-  if (sampleIndex >= 13) {
-    static constexpr const char* kJapanese[] = {
-        "今日はきゃ、きゅ、きょを読みます。小さなっも続きます。",
-        "句読点が行末に来るとき、次の行との間隔を確かめます。",
-        "……と――が続く。「はい。」と答えた。",
-    };
-    ParsedText parsed(settings.hyphenationEnabled != 0, BlockStyle{}, settings.firstLineIndent != 0,
-                      settings.tateChuYokoMaxDigits);
-    const char* cursor = kJapanese[(sampleIndex - 13) % 3];
+  const auto addUtf8Chars = [&add](const char* text) {
+    const char* cursor = text;
     while (*cursor) {
       const unsigned char c = static_cast<unsigned char>(*cursor);
       const size_t bytes = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
-      parsed.addWord(std::string(cursor, bytes), EpdFontFamily::REGULAR);
+      std::string ch(cursor, bytes);
+      add(ch.c_str());
       cursor += bytes;
     }
-    return parsed;
-  }
-  if (sampleIndex >= 9) {
+  };
+  const auto addRubyGroup = [&parsed, &addUtf8Chars, &regularGlyphs](const char* base, const char* ruby) {
+    const size_t startIndex = parsed.size();
+    addUtf8Chars(base);
+    const size_t baseCount = parsed.size() - startIndex;
+    if (baseCount > 0 && ruby != nullptr && *ruby != '\0') {
+      parsed.setRubyForWordAt(startIndex, ruby, baseCount);
+      regularGlyphs += ruby;
+    }
+  };
+
+  if (sampleIndex >= 9 && sampleIndex <= 12) {
     static constexpr const char* kEnglish[] = {
         "The quick brown fox jumps over the lazy dog.",
         "Reading together makes small moments memorable.",
         "Words, punctuation, and spacing should be easy to read.",
         "A well-set page keeps the next line in view.",
     };
-    ParsedText parsed(settings.hyphenationEnabled != 0, BlockStyle{}, settings.firstLineIndent != 0,
-                      settings.tateChuYokoMaxDigits);
     const char* cursor = kEnglish[(sampleIndex - 9) % 4];
     while (*cursor) {
       const char* end = cursor;
       while (*end && *end != ' ') ++end;
       if (*end == ' ') ++end;
-      parsed.addWord(std::string(cursor, static_cast<size_t>(end - cursor)), EpdFontFamily::REGULAR);
+      std::string token(cursor, static_cast<size_t>(end - cursor));
+      add(token.c_str());
       cursor = end;
     }
     return parsed;
   }
-  const auto& line = kLines[sampleIndex % (sizeof(kLines) / sizeof(kLines[0]))];
-  ParsedText parsed(settings.hyphenationEnabled != 0, BlockStyle{}, settings.firstLineIndent != 0,
-                    settings.tateChuYokoMaxDigits);
-  const auto add = [&parsed](const char* body) { parsed.addWord(body, EpdFontFamily::REGULAR); };
-  const auto addBold = [&parsed](const char* body) { parsed.addWord(body, EpdFontFamily::BOLD); };
-  const auto addRuby = [&parsed, &add](const char* first, const char* second, const char* third, const char* ruby) {
-    const size_t firstIndex = parsed.size();
-    add(first);
-    add(second);
-    add(third);
-    parsed.setRubyForWordAt(firstIndex, ruby, 3);
-  };
-  if (line.hasRuby) {
-    addRuby("第", line.number, "列", line.ruby);
-    if (sampleIndex == 3) parsed.setEmphasisFrom(0, TextEmphasis::FilledSesame);
-  } else {
-    add("第");
-    add(line.number);
-    add("列");
-  }
-  // Keep two-digit runs as independent words so vertical layout exercises the
-  // same tate-chu-yoko path as EPUB text instead of grouping them with ASCII.
-  if (sampleIndex == 1) {
-    add("（");
-    add("ABC");
-    add(" ");
-    add("12");
-    add(" ");
-    add("123");
-    add("ー");
-    add("）");
-    add("で");
-    add("す");
-    add("。");
-    return parsed;
-  }
-  if (sampleIndex == 2) {
-    add("は");
-    const size_t emphasisStart = parsed.size();
-    add("圏");
-    add("点");
-    add("確");
-    add("認");
-    parsed.setEmphasisFrom(emphasisStart, TextEmphasis::FilledSesame);
-    add("で");
-    add("す");
-    add("。");
-    return parsed;
-  }
 
-  // ParsedText expects separate tokens; this is enough for the sample's CJK
-  // layout while retaining the remaining short ASCII runs as one word.
-  const char* suffix = line.suffix;
-  while (*suffix) {
-    const unsigned char c = static_cast<unsigned char>(*suffix);
-    const size_t bytes = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
-    if (c < 0x80 && (c == 'A' || c == '1')) {
-      const char* end = suffix;
-      while (*end && *end != '\xE3') ++end;
-      add(std::string(suffix, static_cast<size_t>(end - suffix)).c_str());
-      suffix = end;
-    } else {
-      add(std::string(suffix, bytes).c_str());
-      suffix += bytes;
+  switch (sampleIndex) {
+    case 0:
+      // Group ruby (longer and shorter than base) + monoruby centering check.
+      addRubyGroup("第一列", "だいいちれつ");
+      addUtf8Chars("の本文です。");
+      addRubyGroup("量産型", "マス");
+      addUtf8Chars("や");
+      addRubyGroup("星", "ほし");
+      addRubyGroup("空", "ぞら");
+      addUtf8Chars("のルビ位置を確認します。");
+      return parsed;
+    case 1:
+      // Keep two-digit runs as independent words so vertical layout exercises
+      // the same tate-chu-yoko path as EPUB text instead of grouping with ASCII.
+      addUtf8Chars("第二列（");
+      add("ABC");
+      add(" ");
+      add("12");
+      add(" ");
+      add("123");
+      add("ー");
+      addUtf8Chars("）です。");
+      return parsed;
+    case 2: {
+      addUtf8Chars("第三列は");
+      const size_t emphasisStart = parsed.size();
+      addUtf8Chars("圏点確認");
+      parsed.setEmphasisFrom(emphasisStart, TextEmphasis::FilledSesame);
+      addUtf8Chars("です。");
+      return parsed;
     }
+    case 3:
+      addRubyGroup("第四列", "だいよんれつ");
+      parsed.setEmphasisFrom(0, TextEmphasis::FilledSesame);
+      addUtf8Chars("はルビ・圏点併用です。");
+      return parsed;
+    case 4:
+      addUtf8Chars("第五列は太字確認です。");
+      add(" ");
+      addBold("太");
+      addBold("字");
+      add("・");
+      addBold("Bold");
+      return parsed;
+    case 5:
+      addUtf8Chars("第六列は通常本文です。");
+      return parsed;
+    case 6:
+      // Long wrapped paragraph with a 4-char group ruby containing small kana.
+      addRubyGroup("第七列", "だいななれつ");
+      addUtf8Chars("の本文です。これは改行位置を確認するための長い文章です。");
+      addRubyGroup("星暦式典", "バインディング");
+      addUtf8Chars("のような熟語ルビと、表示設定による行送り・地揃えも確認します。");
+      return parsed;
+    case 7:
+      addUtf8Chars("第八列はルビなし本文です。");
+      return parsed;
+    case 8:
+      addUtf8Chars("第九列『春夏秋冬』です。");
+      return parsed;
+    case 13:
+      addUtf8Chars("今日はきゃ、きゅ、きょを読みます。小さなっも続きます。");
+      return parsed;
+    case 14:
+      // Two 4-char group rubies at different offsets to exercise mid-word ruby
+      // splitting, small-kana avoidance, and kinsoku compression across sizes.
+      addUtf8Chars("句読点が行末に来るとき、次の行との間隔や追い込みを確かめます。");
+      addRubyGroup("天体観測", "プラネタリウム");
+      addUtf8Chars("の記録を眺めながら、");
+      addRubyGroup("連星式典", "バインディング");
+      addUtf8Chars("の手順と、長い熟語ルビが折り返される様子を確認します。");
+      return parsed;
+    case 15:
+      // Ellipses, dashes, tightened 。」 pair, and opening quote before ruby.
+      addUtf8Chars("……と――が続く。「はい。」と答えた。次の行でも「");
+      addRubyGroup("羅生門", "らしょうもん");
+      addUtf8Chars("」の物語を読み進め、括弧や句読点が続く場面での禁則処理と行末揃えを確かめます。");
+      return parsed;
+    default:
+      addUtf8Chars("通常本文です。");
+      return parsed;
   }
-  if (sampleIndex == 4) {
-    add(" ");
-    addBold("太");
-    addBold("字");
-    add("・");
-    addBold("Bold");
-  }
-  return parsed;
 }
 
 int rubyOffset(const uint8_t stored) { return static_cast<int>(std::min<uint8_t>(stored, 80)) - 16; }
 
 constexpr uint8_t kSamplePages[][5] = {
-    {0, 3, 4, 6, 8},       // Ruby, emphasis, bold, and a longer paragraph.
-    {13, 14, 1, 6, 255},   // Small kana, punctuation, and wrapping.
-    {15, 2, 8, 255, 255},  // Dashes, ellipses, quotes, and emphasis.
+    {0, 3, 4, 6, 8},       // Ruby, centering, emphasis, bold, and a longer paragraph.
+    {13, 14, 1, 5, 255},   // Small kana, group-ruby wrapping, TCY, and plain row.
+    {15, 2, 8, 255, 255},  // Dashes, ellipses, quotes before ruby, and emphasis.
     {9, 10, 11, 12, 255},  // Horizontal English text.
 };
 
@@ -326,11 +339,26 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   GUI.drawHeader(renderer, Rect{contentX, contentY + metrics.topPadding, availableWidth, metrics.headerHeight},
                  tr(STR_READER_TEST_VIEW), headerValue);
 
-  const int top = contentY + metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int bottom = contentY + availableHeight -
-                     (layout.landscape ? metrics.verticalSpacing : metrics.buttonHintsHeight + metrics.verticalSpacing);
-  const int left = contentX + metrics.contentSidePadding;
-  const int contentWidth = availableWidth - metrics.contentSidePadding * 2;
+  const auto& direction = SETTINGS.getDirectionSettings(vertical);
+  // Apply screenMargin relative to the 10px default so changing margin in
+  // settings visibly updates the preview area without encroaching on UI chrome.
+  const int baseTop = contentY + metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int baseBottom =
+      contentY + availableHeight -
+      (layout.landscape ? metrics.verticalSpacing : metrics.buttonHintsHeight + metrics.verticalSpacing);
+  const int baseLeft = contentX + metrics.contentSidePadding;
+  const int baseWidth = availableWidth - metrics.contentSidePadding * 2;
+  const int baseHeight = baseBottom - baseTop;
+  const int marginDelta = std::clamp(static_cast<int>(direction.screenMargin), 0, 40) - 10;
+  const int maxHorizontalInset = std::max(0, (baseWidth - 120) / 2);
+  const int maxVerticalInset = std::max(0, (baseHeight - 120) / 2);
+  const int horizontalDelta =
+      std::clamp(marginDelta, -std::max(0, metrics.contentSidePadding - 4), maxHorizontalInset);
+  const int verticalDelta = std::clamp(marginDelta, -std::max(0, metrics.verticalSpacing - 2), maxVerticalInset);
+  const int top = baseTop + verticalDelta;
+  const int bottom = baseBottom - verticalDelta;
+  const int left = baseLeft + horizontalDelta;
+  const int contentWidth = baseWidth - horizontalDelta * 2;
   const int contentHeight = bottom - top;
   // Loading a reader from the browser normally does this before resolving its
   // font ID. The test view can switch direction in place, so repeat it here.
@@ -338,7 +366,6 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   // Match normal EPUB rendering: optional three-digit TateChuYoko uses the
   // smaller companion font so all three digits fit one vertical body cell.
   configureSmallFont(vertical);
-  const auto& direction = SETTINGS.getDirectionSettings(vertical);
   const int fontId = SETTINGS.getReaderFontId(vertical);
   const int offsetX = rubyOffset(direction.rubyOffsetX) + (vertical ? 0 : 10);
   const int offsetY = rubyOffset(direction.rubyOffsetY);
@@ -348,26 +375,28 @@ void ReaderTestViewActivity::render(RenderLock&&) {
     int y;
   };
   std::vector<PlacedBlock> placedBlocks;
+  const int previousRubyFontId = TextBlock::rubyFontId;
   if (fontId != 0 && contentWidth > 0 && contentHeight > 0) {
     const int rubyFontId = resolveRubyFont(direction, fontId);
     if (vertical) {
       renderer.ensureSdCardVerticalGlyphsReady(fontId);
     }
+    std::vector<ParsedText> pageSamples;
+    std::string regularGlyphs;
+    std::string boldGlyphs;
+    pageSamples.reserve(5);
+    for (const uint8_t sampleIndex : kSamplePages[samplePage]) {
+      if (sampleIndex == 255) break;
+      pageSamples.push_back(makeSampleLine(direction, sampleIndex, regularGlyphs, boldGlyphs));
+    }
     if (auto* cache = renderer.getFontCacheManager()) {
       // The 8pt ruby ID and the body ID are virtual sizes of the same SD
       // font.  Calling prewarm twice would let the ruby pass replace the
       // body's compact glyph cache, forcing every body glyph back through
-      // the slow on-demand SD path.  Prewarm both sets together once.
-      constexpr const char* kPreviewRegularGlyphs =
-          "第一列の本文です。第二列（ABC 12 123ー）です。第三列は圏点確認です。"
-          "第四列はルビ・圏点併用です。第五列は太字確認です。第六列は通常本文です。"
-          "第七列の本文です。これは改行位置を確認するための長い文章です。"
-          "表示設定による行送りと余白も確認します。第八列はルビなし本文です。第九列『春夏秋冬』です。"
-          "だいいちれつだいよんれつだいななれつ";
-      cache->prewarmCache(fontId, kPreviewRegularGlyphs, 0x01);
-      // Bold occurs only in the dedicated verification sample, so keep its
-      // prewarm small without sacrificing its first-render correctness.
-      cache->prewarmCache(fontId, "太字Bold", 0x02);
+      // the slow on-demand SD path.  Prewarm the active page's body and ruby
+      // glyphs together once so switching sample pages stays responsive.
+      if (!regularGlyphs.empty()) cache->prewarmCache(fontId, regularGlyphs.c_str(), 0x01);
+      if (!boldGlyphs.empty()) cache->prewarmCache(fontId, boldGlyphs.c_str(), 0x02);
     }
     TextBlock::rubyFontId = rubyFontId;
     if (vertical) {
@@ -383,9 +412,8 @@ void ReaderTestViewActivity::render(RenderLock&&) {
       const int uniformColumnSpacing = std::max(columnSpacing, uniformRubyOverflow);
       int nextColumnX = left + contentWidth - columnWidth - uniformRubyOverflow;
       bool firstColumn = true;
-      for (const uint8_t sampleIndex : kSamplePages[samplePage]) {
-        if (sampleIndex == 255 || nextColumnX < left) break;
-        ParsedText sample = makeSampleLine(direction, sampleIndex);
+      for (auto& sample : pageSamples) {
+        if (nextColumnX < left) break;
         std::vector<std::unique_ptr<TextBlock>> columns;
         sample.layoutVerticalColumns(renderer, fontId, static_cast<uint16_t>(contentHeight),
                                      [&columns](std::unique_ptr<TextBlock> column) {
@@ -420,9 +448,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
       const int lineFitHeight = TextBlock::rubyFontId != 0 ? std::max(lineAdvance, bodyLineHeight) : lineAdvance;
       int y = top;
       bool firstLine = true;
-      for (const uint8_t sampleIndex : kSamplePages[samplePage]) {
-        if (sampleIndex == 255) break;
-        ParsedText sample = makeSampleLine(direction, sampleIndex);
+      for (auto& sample : pageSamples) {
         std::vector<std::unique_ptr<TextBlock>> lines;
         sample.layoutAndExtractLines(renderer, fontId, static_cast<uint16_t>(contentWidth),
                                      [&lines](std::unique_ptr<TextBlock> line) {
@@ -503,4 +529,5 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   } else {
     renderer.displayBuffer();
   }
+  TextBlock::rubyFontId = previousRubyFontId;
 }
