@@ -1130,7 +1130,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
         // returning nullptr. malloc() lets this low-heap fallback fail safely.
         constexpr uint32_t CHUNK_TARGET_BYTES = 2048;
         chunkCapacity = std::min<uint32_t>(std::max<uint32_t>(CHUNK_TARGET_BYTES, glyph.dataLength),
-                                            totalBitmapSize - chunkBitmapBytes);
+                                           totalBitmapSize - chunkBitmapBytes);
         s.miniBitmapChunks[chunkIndex] = static_cast<uint8_t*>(malloc(chunkCapacity));
         if (!s.miniBitmapChunks[chunkIndex] && chunkCapacity > glyph.dataLength) {
           // Preserve the old per-glyph fallback when a larger chunk will not fit.

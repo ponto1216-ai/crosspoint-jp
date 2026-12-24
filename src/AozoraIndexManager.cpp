@@ -580,8 +580,8 @@ static void sanitizeForFat32(const char* src, char* dest, size_t destSize, const
     while (*p && pos < maxBytes) {
       const unsigned char c = *p;
       if (c < 0x80) {
-        if (c < 0x20 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' ||
-            c == '?' || c == '*') {
+        if (c < 0x20 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' ||
+            c == '*') {
           dest[pos++] = '_';
         } else {
           dest[pos++] = static_cast<char>(c);
@@ -692,7 +692,8 @@ bool AozoraIndexManager::makeRelativePath(int workId, const char* title, const c
   const size_t maxRelBytes = std::min(outSize - 1, sizeof(AozoraBookEntry::filename) - 1);
   if (static_cast<size_t>(prefixLen) + SUFFIX_LEN + 1 > maxRelBytes) return false;
 
-  const size_t availTitleBytes = std::min(MAX_TITLE_FILE_BYTES, maxRelBytes - static_cast<size_t>(prefixLen) - SUFFIX_LEN);
+  const size_t availTitleBytes =
+      std::min(MAX_TITLE_FILE_BYTES, maxRelBytes - static_cast<size_t>(prefixLen) - SUFFIX_LEN);
   char safeTitle[MAX_TITLE_FILE_BYTES + 1];
   sanitizeForFat32(title, safeTitle, availTitleBytes + 1, "book");
 

@@ -645,7 +645,8 @@ ReadingHistorySummary ReadingHistoryStore::getSummary() {
 
   // 12-week Monday-first activity heatmap (oldest week at index 0, current week at 11).
   for (size_t week = 0; week < ReadingHistorySummary::HEATMAP_WEEKS; ++week) {
-    const int weekMondayOffset = -daysSinceMonday - static_cast<int>((ReadingHistorySummary::HEATMAP_WEEKS - 1 - week) * 7);
+    const int weekMondayOffset =
+        -daysSinceMonday - static_cast<int>((ReadingHistorySummary::HEATMAP_WEEKS - 1 - week) * 7);
     uint8_t weekMonth = 0;
     for (int dow = 0; dow < 7; ++dow) {
       const size_t cell = week * 7 + static_cast<size_t>(dow);

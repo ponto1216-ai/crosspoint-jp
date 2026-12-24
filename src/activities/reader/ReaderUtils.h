@@ -101,8 +101,8 @@ using StripScratchPtr = std::unique_ptr<uint8_t, FreeDeleter>;
 // retains enough headroom for concurrent tasks (NimBLE, history saves, SdFat).
 // Uses malloc() rather than nothrow new[] because ESP32-C3 (-fno-exceptions)
 // can terminate on failed nothrow operator new[].
-inline StripScratchPtr allocateStripScratch(
-    const size_t stripBytes, const size_t headroomBytes = imagerenderbudget::MIN_STORE_HEADROOM_BYTES) {
+inline StripScratchPtr allocateStripScratch(const size_t stripBytes,
+                                            const size_t headroomBytes = imagerenderbudget::MIN_STORE_HEADROOM_BYTES) {
   const size_t freeHeap = ESP.getFreeHeap();
   const size_t maxAlloc = ESP.getMaxAllocHeap();
   if (!imagerenderbudget::canAllocateStripBuffer(stripBytes, freeHeap, maxAlloc, headroomBytes)) {

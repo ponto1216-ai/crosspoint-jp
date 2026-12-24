@@ -13,15 +13,12 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 
-EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                               const std::string& title, const int currentPage, const int totalPages,
-                                               const int bookProgressPercent, const uint8_t currentOrientation,
-                                               const bool verticalMode, const bool hasBookmarks,
-                                               const Epub::CacheGenerationStatus cacheStatus,
-                                               std::function<void()> onFirstLineIndentChanged,
-                                               std::function<void()> onInvertImagesChanged,
-                                               std::function<void()> onFontSizeChanged,
-                                               std::function<void()> onTextAntiAliasingChanged)
+EpubReaderMenuActivity::EpubReaderMenuActivity(
+    GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title, const int currentPage,
+    const int totalPages, const int bookProgressPercent, const uint8_t currentOrientation, const bool verticalMode,
+    const bool hasBookmarks, const Epub::CacheGenerationStatus cacheStatus,
+    std::function<void()> onFirstLineIndentChanged, std::function<void()> onInvertImagesChanged,
+    std::function<void()> onFontSizeChanged, std::function<void()> onTextAntiAliasingChanged)
     : Activity("EpubReaderMenu", renderer, mappedInput),
       menuItems(buildMenuItems(MenuMode::Root, hasBookmarks, cacheStatus)),
       hasBookmarks(hasBookmarks),

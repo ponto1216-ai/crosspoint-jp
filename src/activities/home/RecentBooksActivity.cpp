@@ -437,9 +437,8 @@ void RecentBooksActivity::render(RenderLock&&) {
       const int gridTop = top + 46;
       const int availGridW = std::max(120, width - weekdayLabelW);
       const int availGridH = std::max(70, top + height - gridTop);
-      const int cellStep = std::clamp(std::min(availGridW / static_cast<int>(ReadingHistorySummary::HEATMAP_WEEKS),
-                                               availGridH / 7),
-                                      12, 24);
+      const int cellStep = std::clamp(
+          std::min(availGridW / static_cast<int>(ReadingHistorySummary::HEATMAP_WEEKS), availGridH / 7), 12, 24);
       const int cellGap = cellStep >= 18 ? 4 : 3;
       const int cellSize = std::max(8, cellStep - cellGap);
       const int totalGridW = static_cast<int>(ReadingHistorySummary::HEATMAP_WEEKS) * cellStep - cellGap;
@@ -574,10 +573,9 @@ void RecentBooksActivity::render(RenderLock&&) {
         for (int index = 0; index < 7; ++index) {
           const int centerX = left + index * columnWidth + columnWidth / 2;
           if (maximum > 0 && summary.recentDaySeconds[index] > 0) {
-            const int barHeight =
-                std::max(3, static_cast<int>((static_cast<uint64_t>(summary.recentDaySeconds[index]) *
-                                              static_cast<uint64_t>(graphHeight)) /
-                                             static_cast<uint64_t>(maximum)));
+            const int barHeight = std::max(3, static_cast<int>((static_cast<uint64_t>(summary.recentDaySeconds[index]) *
+                                                                static_cast<uint64_t>(graphHeight)) /
+                                                               static_cast<uint64_t>(maximum)));
             renderer.fillRect(centerX - barWidth / 2, baselineY - barHeight, barWidth, barHeight, true);
           }
           const char* label = I18N.get(WEEKDAY_IDS[summary.recentDayWeekdays[index]]);
@@ -661,8 +659,7 @@ void RecentBooksActivity::render(RenderLock&&) {
         drawCentered(UI_10_FONT_ID, topY + 22, finishedCount.c_str());
         int topBooksOffset = 64;
         if (hasCalendarTime) {
-          const std::string streakText =
-              std::string(tr(STR_READING_METER_STREAK)) + ": " + formatStreakValue(summary);
+          const std::string streakText = std::string(tr(STR_READING_METER_STREAK)) + ": " + formatStreakValue(summary);
           drawCentered(UI_10_FONT_ID, topY + 44, streakText.c_str());
           topBooksOffset = 78;
         }

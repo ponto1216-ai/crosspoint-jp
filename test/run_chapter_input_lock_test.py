@@ -21,6 +21,7 @@ void xSemaphoreGive(int){assert(held);held=false;++gives;}
 class Activity {};
 RenderLock::RenderLock(Activity&) { assert(false && "input must not take blocking lock"); }
 unsigned millis(){return 42;}
+struct {bool isDebouncePending() const {return false;}bool rawInputActive(){return false;}} gpio;
 struct Input {bool wasAnyPressed(){return true;}bool wasAnyReleased(){return false;}};
 namespace CacheGenerationControls { bool consumeCancellationRelease(Input&) { return false; } }
 struct Build {~Build(){assert(held);}};

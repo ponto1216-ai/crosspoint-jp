@@ -275,8 +275,7 @@ static HttpDownloader::DownloadError downloadFileForTls(GfxRenderer& renderer, c
   releaseTransientFontCachesForTls(renderer);
   const size_t freeHeap = ESP.getFreeHeap();
   const size_t maxAlloc = ESP.getMaxAllocHeap();
-  const bool useFbLoan =
-      (maxAlloc < TLS_FB_LOAN_THRESHOLD_MAX_ALLOC) || (freeHeap < TLS_FB_LOAN_THRESHOLD_FREE_HEAP);
+  const bool useFbLoan = (maxAlloc < TLS_FB_LOAN_THRESHOLD_MAX_ALLOC) || (freeHeap < TLS_FB_LOAN_THRESHOLD_FREE_HEAP);
   if (!useFbLoan) {
     return HttpDownloader::downloadToFile(url, destPath, progress, timeoutMs);
   }

@@ -5,6 +5,8 @@
 #include "PixelCache.h"
 struct Input {
   int state = 0, physical = 0, press = 0, release = 0, samples = 0;
+  bool debouncePending = false;
+  bool isDebouncePending() const { return debouncePending; }
   void update() {
     ++samples;
     press = physical & ~state;
@@ -22,6 +24,7 @@ class HalGPIO {
   bool wasAnyReleased() const { return inputMgr.release; }
   bool wasUsbStateChanged() const { return usbStateChanged; }
   bool isPressed(uint8_t b) const { return inputMgr.state & (1 << b); }
+  bool rawInputActive() const { return inputMgr.physical != 0; }
   void update();
   bool pollIdleInput();
 };
@@ -60,4 +63,8 @@ int main() {
   assert(cache.begin("partial", 8, 4, 0, 0, 1));
   assert(cache.finalize());
   assert(files.count("partial"));
+  // Pending debounce aborts idle work without deferring the next normal update.
+  g.inputMgr.debouncePending = true;
+  assert(g.pollIdleInput() && !g.deferInputUpdate);
+  g.inputMgr.debouncePending = false;
 }
