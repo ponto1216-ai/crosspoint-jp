@@ -156,6 +156,7 @@ class SdCardFont {
   void logStats(const char* label = "SDCF");
   void resetStats();
   const Stats& getStats() const { return stats_; }
+  bool lastPrewarmFailed() const { return lastPrewarmFailed_; }
 
   // Content hash of the file header + style TOC entries (computed during load).
   // Used to generate deterministic font IDs for section cache invalidation.
@@ -291,6 +292,7 @@ class SdCardFont {
   Stats stats_;
   uint32_t contentHash_ = 0;
   bool loaded_ = false;
+  bool lastPrewarmFailed_ = false;
 
   // Per-style helpers
   void freeStyleMiniData(PerStyle& s);

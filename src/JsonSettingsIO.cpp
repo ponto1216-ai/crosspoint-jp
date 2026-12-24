@@ -214,13 +214,6 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const char* json, bool*
 
   bleturner::readJson(PageRemote::config, doc.as<JsonVariantConst>());
 
-  // Text anti-aliasing was removed. Mark existing files for resave so the
-  // obsolete keys are discarded without affecting the remaining settings.
-  if ((!doc["horizontal"]["textAntiAliasing"].isNull() || !doc["vertical"]["textAntiAliasing"].isNull() ||
-       !doc["textAntiAliasing"].isNull()) &&
-      needsResave) {
-    *needsResave = true;
-  }
   auto clamp = [](uint8_t val, uint8_t maxVal, uint8_t def) -> uint8_t { return val < maxVal ? val : def; };
 
   // Legacy migration: if statusBarChapterPageCount is absent this is a pre-refactor settings file.
@@ -295,6 +288,18 @@ bool JsonSettingsIO::loadSettings(CrossPointSettings& s, const char* json, bool*
   CrossPointSettings::validateFrontButtonMapping(s);
   // Tilt page turn (X3 only). The selector has three valid values (0, 1, 2).
   s.tiltPageTurn = clamp(doc["tiltPageTurn"] | (uint8_t)S::TILT_OFF, S::TILT_PAGE_TURN_COUNT, S::TILT_OFF);
+
+  // Migrate legacy per-direction textAntiAliasing into the unified top-level setting.
+  if (doc["textAntiAliasing"].isNull()) {
+    const bool hasLegacyH = !doc["horizontal"]["textAntiAliasing"].isNull();
+    const bool hasLegacyV = !doc["vertical"]["textAntiAliasing"].isNull();
+    if (hasLegacyH || hasLegacyV) {
+      const uint8_t hAa = doc["horizontal"]["textAntiAliasing"] | static_cast<uint8_t>(0);
+      const uint8_t vAa = doc["vertical"]["textAntiAliasing"] | static_cast<uint8_t>(0);
+      s.textAntiAliasing = (hAa || vAa) ? 1 : 0;
+      if (needsResave) *needsResave = true;
+    }
+  }
 
   // Load direction-specific settings (nested objects)
   auto loadDirection = [needsResave](JsonObject obj, DirectionSettings& ds) -> bool {

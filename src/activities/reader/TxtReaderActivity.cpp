@@ -1,7 +1,9 @@
 #include "TxtReaderActivity.h"
 
 #include <FontCacheManager.h>
+#include <FontManager.h>
 #include <GfxRenderer.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Serialization.h>
@@ -104,7 +106,14 @@ void TxtReaderActivity::onExit() {
 
 void TxtReaderActivity::loop() {
   rememberBookOnceRendered();
-  READING_HISTORY.tick();
+  const bool inputBusy =
+      mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || gpio.isDebouncePending() || gpio.rawInputActive();
+  if (!inputBusy && !RenderLock::peek() && READING_HISTORY.needsPeriodicSave()) {
+    HalPowerManager::Lock powerLock;
+    READING_HISTORY.tick(true);
+  } else {
+    READING_HISTORY.tick(false);
+  }
   if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) READING_HISTORY.noteInteraction();
   // Long press BACK (1s+) goes to file selection
   if (mappedInput.isPressed(MappedInputManager::Button::Back) && mappedInput.getHeldTime() >= ReaderUtils::GO_HOME_MS) {
@@ -423,7 +432,39 @@ void TxtReaderActivity::renderPage() {
   renderLines();
   renderStatusBar();
 
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  const bool wantsAa =
+      SETTINGS.textAntiAliasing && !FontManager::getInstance().isExternalFontEnabled() && !fcm->isSdPrewarmFailed();
+  ReaderUtils::StripScratchPtr stripScratch(nullptr, ReaderUtils::FreeDeleter{});
+  bool willRunAa = false;
+  if (wantsAa) {
+    if (renderer.supportsStripGrayscale()) {
+      const size_t stripBytes =
+          static_cast<size_t>(renderer.getDisplayWidthBytes()) * ReaderUtils::GRAYSCALE_STRIP_ROWS;
+      stripScratch = ReaderUtils::allocateStripScratch(stripBytes, imagerenderbudget::TEXT_AA_STRIP_HEADROOM_BYTES);
+      willRunAa = stripScratch != nullptr;
+      if (!willRunAa) {
+        LOG_INF("TRS", "Skipping text anti-aliasing (low heap for %u B strip scratch: free=%u maxAlloc=%u)",
+                static_cast<unsigned>(stripBytes), static_cast<unsigned>(ESP.getFreeHeap()),
+                static_cast<unsigned>(ESP.getMaxAllocHeap()));
+      }
+    } else {
+      const size_t freeHeap = ESP.getFreeHeap();
+      const size_t maxAlloc = ESP.getMaxAllocHeap();
+      willRunAa = imagerenderbudget::canStoreBwBuffer(renderer.getBufferSize(), freeHeap, maxAlloc);
+      if (!willRunAa) {
+        LOG_INF("TRS", "Skipping text anti-aliasing (low heap: free=%u maxAlloc=%u need=%u)",
+                static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAlloc),
+                static_cast<unsigned>(renderer.getBufferSize() + imagerenderbudget::MIN_STORE_HEADROOM_BYTES));
+      }
+    }
+  }
+
+  if (willRunAa) {
+    ReaderUtils::displayGrayscaleBaseWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    ReaderUtils::renderAntiAliased(renderer, [&renderLines]() { renderLines(); }, stripScratch.get());
+  } else {
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  }
 
   // scope destructor clears font cache via FontCacheManager
 }

@@ -24,15 +24,26 @@ struct ReadingHistoryBook {
 };
 
 struct ReadingHistorySummary {
+  static constexpr size_t HEATMAP_WEEKS = 12;
+  static constexpr size_t HEATMAP_DAYS = HEATMAP_WEEKS * 7;
+  static constexpr size_t MONTHLY_BAR_COUNT = 6;
+  static constexpr uint8_t HEATMAP_FUTURE = 0xFF;
+
   uint32_t totalSeconds = 0;
   uint32_t todaySeconds = 0;
   uint32_t weekSeconds = 0;
   uint32_t monthSeconds = 0;
   std::array<uint32_t, 7> recentDaySeconds = {};
   std::array<uint8_t, 7> recentDayWeekdays = {};
+  std::array<uint8_t, HEATMAP_DAYS> heatmapLevels = {};
+  std::array<uint8_t, HEATMAP_WEEKS> heatmapWeekMonths = {};
+  std::array<uint32_t, MONTHLY_BAR_COUNT> recentMonthSeconds = {};
+  std::array<uint8_t, MONTHLY_BAR_COUNT> recentMonthNumbers = {};
   std::array<ReadingHistoryBook, 3> topBooks = {};
   uint16_t bookCount = 0;
   uint16_t finishedBookCount = 0;
+  uint16_t currentStreakDays = 0;
+  uint16_t longestStreakDays = 0;
   uint8_t topBookCount = 0;
   bool hasCalendarTime = false;
 };
@@ -69,6 +80,7 @@ class ReadingHistoryStore {
   uint32_t currentDate() const;
   uint32_t currentTimestamp() const;
   void noteBookChange(ReadingHistoryBook& book);
+  std::vector<ReadingHistoryBook> collectSummarizedBooks() const;
 
  public:
   // Decode persisted book summaries and deletion records without storage writes.
@@ -81,7 +93,8 @@ class ReadingHistoryStore {
   // readers and is periodically committed while the reader remains active.
   void beginSession(const std::string& path, const std::string& title, const std::string& author, uint64_t bookId = 0);
   void noteInteraction();
-  void tick();
+  bool needsPeriodicSave() const;
+  void tick(bool allowSave = true);
   bool endSession();
   // Commit pending elapsed time without ending an active session. A failed
   // save keeps dirty state and the previously committed updatedAt for retry.
@@ -107,6 +120,7 @@ class ReadingHistoryStore {
   // Remove all book-level and aggregate reading history.
   bool clearAll();
   ReadingHistorySummary getSummary();
+  std::vector<ReadingHistoryBook> getFinishedBooks();
   const std::vector<ReadingHistoryBook>& getBooks();
 };
 

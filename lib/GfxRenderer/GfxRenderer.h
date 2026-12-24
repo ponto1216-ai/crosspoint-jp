@@ -46,6 +46,13 @@ class GfxRenderer {
   uint16_t panelHeight = HalDisplay::DISPLAY_HEIGHT;
   uint16_t panelWidthBytes = HalDisplay::DISPLAY_WIDTH_BYTES;
   uint32_t frameBufferSize = HalDisplay::BUFFER_SIZE;
+  // Tiled grayscale strip target. When active, drawPixel()/fillRect()/clearScreen()
+  // redirect writes into physical rows [_stripY0, _stripY0 + _stripRows) of _stripBuf
+  // instead of frameBuffer so the BW frame stays intact without storeBwBuffer().
+  mutable uint8_t* _stripBuf = nullptr;
+  mutable int _stripY0 = 0;
+  mutable int _stripRows = 0;
+  mutable bool _stripActive = false;
   std::vector<uint8_t*> bwBufferChunks;
   std::map<int, EpdFontFamily> fontMap;
   // Mutable because ensureSdCardFontReady() is const (called from layout code
@@ -267,6 +274,11 @@ class GfxRenderer {
   RenderMode getRenderMode() const { return renderMode; }
   void copyGrayscaleLsbBuffers() const;
   void copyGrayscaleMsbBuffers() const;
+  void writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* scratch, int yStart, int numRows) const;
+  bool supportsStripGrayscale() const;
+  void beginStripTarget(uint8_t* scratch, int stripY0, int stripRows) const;
+  void endStripTarget() const;
+  bool glyphIntersectsStrip(int x0, int y0, int x1, int y1) const;
   void displayGrayscaleBase(HalDisplay::RefreshMode fallback = HalDisplay::HALF_REFRESH) const;
   void preconditionGrayscale() const;
   void displayGrayBuffer(bool turnOffScreen = false, bool darkMode = false) const;
@@ -279,6 +291,8 @@ class GfxRenderer {
 
   void releaseFrameBufferForBuild();
   bool restoreFrameBufferAfterBuild();
+  uint8_t* lendFrameBufferForTls(uint32_t* sizeOut);
+  void returnFrameBufferFromTls();
   bool hasFrameBuffer() const { return frameBuffer != nullptr; }
 
   class FrameBufferLoan {

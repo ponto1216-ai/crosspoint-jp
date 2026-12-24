@@ -7,6 +7,7 @@
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <Utf8.h>
 #include <WiFi.h>
 #include <ZipFile.h>
 
@@ -14,6 +15,7 @@
 
 #include "Epub/parsers/ContainerParser.h"
 #include "MappedInputManager.h"
+#include "SdCardFontGlobals.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
@@ -71,6 +73,11 @@ AozoraActivity::AozoraActivity(GfxRenderer& renderer, MappedInputManager& mapped
 
 void AozoraActivity::onEnter() {
   Activity::onEnter();
+  // Aozora UI uses built-in UI fonts only. Unload any resident SD reader font
+  // family BEFORE Wi-Fi allocates its ~55 KB STA buffers so X3 retains enough
+  // contiguous heap for the mbedTLS handshake.
+  sdFontSystem.releaseLoadedFamily(renderer);
+  reclaimHeapForTls(renderer, "AOZORA");
   WiFi.mode(WIFI_STA);
   startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
@@ -258,6 +265,30 @@ static bool isRetryableEpubDownloadFailure(const HttpDownloader::DownloadError r
 
 static void releaseTransientFontCachesForTls(GfxRenderer& renderer) { reclaimHeapForTls(renderer, "AOZORA"); }
 
+static constexpr size_t TLS_FB_LOAN_THRESHOLD_MAX_ALLOC = 64 * 1024;
+static constexpr size_t TLS_FB_LOAN_THRESHOLD_FREE_HEAP = 80 * 1024;
+
+static HttpDownloader::DownloadError downloadFileForTls(GfxRenderer& renderer, const std::string& url,
+                                                        const std::string& destPath,
+                                                        const HttpDownloader::ProgressCallback& progress,
+                                                        int timeoutMs) {
+  releaseTransientFontCachesForTls(renderer);
+  const size_t freeHeap = ESP.getFreeHeap();
+  const size_t maxAlloc = ESP.getMaxAllocHeap();
+  const bool useFbLoan = (maxAlloc < TLS_FB_LOAN_THRESHOLD_MAX_ALLOC) || (freeHeap < TLS_FB_LOAN_THRESHOLD_FREE_HEAP);
+  if (!useFbLoan) {
+    return HttpDownloader::downloadToFile(url, destPath, progress, timeoutMs);
+  }
+
+  RenderLock renderLock;
+  TlsFrameBufferLoan fbLoan(renderer, "AOZORA");
+  // Progress callbacks call requestUpdate(), which cannot run while the
+  // framebuffer is lent to mbedTLS and RenderLock is held.
+  const auto result = HttpDownloader::downloadToFile(url, destPath, fbLoan.active() ? nullptr : progress, timeoutMs);
+  fbLoan.end();
+  return result;
+}
+
 static HttpDownloader::DownloadError downloadEpubWithRetry(GfxRenderer& renderer, const std::string& url,
                                                            const std::string& tmpPath,
                                                            HttpDownloader::ProgressCallback progress) {
@@ -269,8 +300,7 @@ static HttpDownloader::DownloadError downloadEpubWithRetry(GfxRenderer& renderer
     }
 
     Storage.remove(tmpPath.c_str());
-    releaseTransientFontCachesForTls(renderer);
-    result = HttpDownloader::downloadToFile(url, tmpPath, progress, 30000);
+    result = downloadFileForTls(renderer, url, tmpPath, progress, 30000);
     if (result == HttpDownloader::OK || !isRetryableEpubDownloadFailure(result)) break;
 
     LOG_ERR("AOZORA", "EPUB download attempt %d/%d failed: err=%d http=%d", attempt + 1, EPUB_DOWNLOAD_MAX_RETRIES,
@@ -288,8 +318,7 @@ static bool fetchApiJson(GfxRenderer& renderer, const char* url, JsonDocument& d
       LOG_DBG("AOZORA", "Retry %d/%d", attempt + 1, API_MAX_RETRIES);
       delay(1000);
     }
-    releaseTransientFontCachesForTls(renderer);
-    result = HttpDownloader::downloadToFile(url, API_TMP_FILE, nullptr, 30000);
+    result = downloadFileForTls(renderer, url, API_TMP_FILE, nullptr, 30000);
     if (result == HttpDownloader::OK) break;
     LOG_ERR("AOZORA", "API fetch attempt %d failed: err=%d http=%d", attempt + 1, result, HttpDownloader::lastHttpCode);
     Storage.remove(API_TMP_FILE);
@@ -297,8 +326,8 @@ static bool fetchApiJson(GfxRenderer& renderer, const char* url, JsonDocument& d
 
   if (result != HttpDownloader::OK) {
     char buf[128];
-    snprintf(buf, sizeof(buf), "err=%d http=%d heap=%dKB", static_cast<int>(result), HttpDownloader::lastHttpCode,
-             ESP.getFreeHeap() / 1024);
+    snprintf(buf, sizeof(buf), "err=%d http=%d heap=%d/%dKB", static_cast<int>(result), HttpDownloader::lastHttpCode,
+             ESP.getFreeHeap() / 1024, ESP.getMaxAllocHeap() / 1024);
     lastApiError_ = buf;
     return false;
   }
@@ -307,6 +336,7 @@ static bool fetchApiJson(GfxRenderer& renderer, const char* url, JsonDocument& d
   if (!Storage.openFileForRead("AOZORA", API_TMP_FILE, file)) {
     LOG_ERR("AOZORA", "Failed to open temp file");
     Storage.remove(API_TMP_FILE);
+    lastApiError_ = "SD temp open failed";
     return false;
   }
 
@@ -316,6 +346,9 @@ static bool fetchApiJson(GfxRenderer& renderer, const char* url, JsonDocument& d
 
   if (err) {
     LOG_ERR("AOZORA", "JSON parse error: %s", err.c_str());
+    char buf[96];
+    snprintf(buf, sizeof(buf), "json=%s heap=%dKB", err.c_str(), ESP.getFreeHeap() / 1024);
+    lastApiError_ = buf;
     return false;
   }
 
@@ -327,8 +360,8 @@ bool AozoraActivity::fetchAuthors(const char* kanaPrefix) {
   snprintf(lastAuthorsKanaPrefix_, sizeof(lastAuthorsKanaPrefix_), "%s", kanaPrefix);
 
   // 不要なバッファを解放してヒープ確保
-  works_.clear();
-  works_.shrink_to_fit();
+  std::vector<WorkEntry>().swap(works_);
+  std::vector<AuthorEntry>().swap(authors_);
 
   char encoded[32];
   urlEncodeUtf8(kanaPrefix, encoded, sizeof(encoded));
@@ -347,8 +380,8 @@ bool AozoraActivity::fetchAuthors(const char* kanaPrefix) {
 
 bool AozoraActivity::fetchWorks(const char* queryParam) {
   // 不要なバッファを解放してヒープ確保（TLSバッファ用）
-  authors_.clear();
-  authors_.shrink_to_fit();
+  std::vector<AuthorEntry>().swap(authors_);
+  std::vector<WorkEntry>().swap(works_);
 
   // 新しいクエリの場合はオフセットをリセットし、クエリを保存
   if (queryParam) {
@@ -391,8 +424,8 @@ bool AozoraActivity::parseAuthorsJson(JsonDocument& doc) {
   for (JsonObject obj : arr) {
     AuthorEntry entry;
     entry.id = obj["id"] | 0;
-    snprintf(entry.name, sizeof(entry.name), "%s", (obj["name"] | ""));
-    snprintf(entry.kana, sizeof(entry.kana), "%s", (obj["kana"] | ""));
+    utf8CopyTruncated(entry.name, sizeof(entry.name), (const char*)(obj["name"] | ""));
+    utf8CopyTruncated(entry.kana, sizeof(entry.kana), (const char*)(obj["kana"] | ""));
     entry.workCount = obj["work_count"] | 0;
     authors_.push_back(entry);
   }
@@ -414,10 +447,10 @@ bool AozoraActivity::parseWorksJson(JsonDocument& doc) {
   for (JsonObject obj : arr) {
     WorkEntry entry;
     entry.id = obj["id"] | 0;
-    snprintf(entry.title, sizeof(entry.title), "%s", (obj["title"] | ""));
-    snprintf(entry.kana, sizeof(entry.kana), "%s", (obj["kana"] | ""));
+    utf8CopyTruncated(entry.title, sizeof(entry.title), (const char*)(obj["title"] | ""));
+    utf8CopyTruncated(entry.kana, sizeof(entry.kana), (const char*)(obj["kana"] | ""));
     snprintf(entry.ndc, sizeof(entry.ndc), "%s", (obj["ndc"] | ""));
-    snprintf(entry.author, sizeof(entry.author), "%s", (obj["author"] | ""));
+    utf8CopyTruncated(entry.author, sizeof(entry.author), (const char*)(obj["author"] | ""));
     works_.push_back(entry);
   }
 
@@ -460,8 +493,9 @@ bool AozoraActivity::downloadBook() {
   if (result != HttpDownloader::OK) {
     LOG_ERR("AOZORA", "Download failed: err=%d http=%d", static_cast<int>(result), HttpDownloader::lastHttpCode);
     Storage.remove(tmpPath);
-    char buf[80];
-    snprintf(buf, sizeof(buf), "err=%d http=%d", static_cast<int>(result), HttpDownloader::lastHttpCode);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "err=%d http=%d heap=%d/%dKB", static_cast<int>(result), HttpDownloader::lastHttpCode,
+             ESP.getFreeHeap() / 1024, ESP.getMaxAllocHeap() / 1024);
     errorMessage_ = buf;
     return false;
   }
@@ -505,8 +539,9 @@ bool AozoraActivity::updateBook() {
   snprintf(url, sizeof(url), "%s/api/convert?work_id=%d", API_BASE, selectedWorkId_);
 
   char relPath[160];
-  if (!AozoraIndexManager::makeRelativePath(selectedWorkId_, selectedWorkTitle_, selectedWorkAuthor_, relPath,
-                                            sizeof(relPath))) {
+  const bool hasExistingPath = indexManager_.getFilename(selectedWorkId_, relPath, sizeof(relPath));
+  if (!hasExistingPath && !AozoraIndexManager::makeRelativePath(selectedWorkId_, selectedWorkTitle_,
+                                                                selectedWorkAuthor_, relPath, sizeof(relPath))) {
     LOG_ERR("AOZORA", "Failed to make relative path");
     errorMessage_ = "Path error";
     return false;
@@ -518,7 +553,26 @@ bool AozoraActivity::updateBook() {
   snprintf(tmpPath, sizeof(tmpPath), "%s.update.tmp", destPath);
   snprintf(backupPath, sizeof(backupPath), "%s%s", destPath, AozoraIndexManager::UPDATE_BACKUP_SUFFIX);
 
-  if (!AozoraIndexManager::ensureDirectory() || !AozoraIndexManager::ensureAuthorDirectory(selectedWorkAuthor_)) {
+  bool dirReady = AozoraIndexManager::ensureDirectory();
+  if (dirReady) {
+    if (hasExistingPath) {
+      const char* slash = strchr(relPath, '/');
+      if (slash && slash > relPath) {
+        char authorDir[96];
+        const size_t dirLen = static_cast<size_t>(slash - relPath);
+        if (dirLen < sizeof(authorDir)) {
+          char dirPath[128];
+          memcpy(authorDir, relPath, dirLen);
+          authorDir[dirLen] = '\0';
+          snprintf(dirPath, sizeof(dirPath), "%s/%s", AozoraIndexManager::AOZORA_DIR, authorDir);
+          dirReady = Storage.exists(dirPath) || Storage.mkdir(dirPath);
+        }
+      }
+    } else {
+      dirReady = AozoraIndexManager::ensureAuthorDirectory(selectedWorkAuthor_);
+    }
+  }
+  if (!dirReady) {
     LOG_ERR("AOZORA", "Failed to create directory");
     errorMessage_ = "SD card error";
     return false;
@@ -537,8 +591,9 @@ bool AozoraActivity::updateBook() {
   if (result != HttpDownloader::OK) {
     LOG_ERR("AOZORA", "Update download failed: err=%d http=%d", static_cast<int>(result), HttpDownloader::lastHttpCode);
     Storage.remove(tmpPath);  // 不完全な一時ファイルを削除、旧ファイルは保持
-    char buf[80];
-    snprintf(buf, sizeof(buf), "err=%d http=%d", static_cast<int>(result), HttpDownloader::lastHttpCode);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "err=%d http=%d heap=%d/%dKB", static_cast<int>(result), HttpDownloader::lastHttpCode,
+             ESP.getFreeHeap() / 1024, ESP.getMaxAllocHeap() / 1024);
     errorMessage_ = buf;
     return false;
   }
@@ -880,7 +935,7 @@ void AozoraActivity::loop() {
       if (!authors_.empty()) {
         const auto& author = authors_[selectedIndex_];
         selectedAuthorId_ = author.id;
-        snprintf(selectedAuthorName_, sizeof(selectedAuthorName_), "%s", author.name);
+        utf8CopyTruncated(selectedAuthorName_, sizeof(selectedAuthorName_), author.name);
         {
           RenderLock lock(*this);
           pushState(AUTHOR_ACTION);
@@ -962,9 +1017,9 @@ void AozoraActivity::loop() {
       if (!works_.empty()) {
         const auto& work = works_[selectedIndex_];
         selectedWorkId_ = work.id;
-        snprintf(selectedWorkTitle_, sizeof(selectedWorkTitle_), "%s", work.title);
-        snprintf(selectedWorkAuthor_, sizeof(selectedWorkAuthor_), "%s",
-                 work.author[0] ? work.author : selectedAuthorName_);
+        utf8CopyTruncated(selectedWorkTitle_, sizeof(selectedWorkTitle_), work.title);
+        utf8CopyTruncated(selectedWorkAuthor_, sizeof(selectedWorkAuthor_),
+                          work.author[0] ? work.author : selectedAuthorName_);
 
         {
           RenderLock lock(*this);
@@ -1072,7 +1127,7 @@ void AozoraActivity::loop() {
       if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
         const auto& fav = favEntries[selectedIndex_];
         selectedAuthorId_ = fav.authorId;
-        snprintf(selectedAuthorName_, sizeof(selectedAuthorName_), "%s", fav.name);
+        utf8CopyTruncated(selectedAuthorName_, sizeof(selectedAuthorName_), fav.name);
         {
           RenderLock lock(*this);
           pushState(AUTHOR_ACTION);
@@ -1186,8 +1241,8 @@ void AozoraActivity::loop() {
         if (localIdx >= 0 && localIdx < dlPageCount_) {
           const auto& entry = dlPageCache_[localIdx];
           selectedWorkId_ = entry.workId;
-          snprintf(selectedWorkTitle_, sizeof(selectedWorkTitle_), "%s", entry.title);
-          snprintf(selectedWorkAuthor_, sizeof(selectedWorkAuthor_), "%s", entry.author);
+          utf8CopyTruncated(selectedWorkTitle_, sizeof(selectedWorkTitle_), entry.title);
+          utf8CopyTruncated(selectedWorkAuthor_, sizeof(selectedWorkAuthor_), entry.author);
 
           {
             RenderLock lock(*this);

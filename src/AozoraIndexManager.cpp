@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Utf8.h>
 
 #include <algorithm>
 #include <cstring>
@@ -99,15 +100,46 @@ bool AozoraIndexManager::isDownloaded(int32_t workId) const {
   return std::binary_search(downloadedIds_.begin(), downloadedIds_.end(), workId);
 }
 
+bool AozoraIndexManager::getFilename(int32_t workId, char* out, size_t outSize) const {
+  if (!out || outSize == 0 || !isDownloaded(workId)) return false;
+
+  HalFile file;
+  if (!Storage.openFileForRead("AOZORA", INDEX_BIN_PATH, file)) {
+    return false;
+  }
+
+  for (size_t i = 0; i < activeOffsets_.size(); ++i) {
+    const uint32_t offset = activeOffsets_[i];
+    if (!file.seekSet(offset + 1)) continue;
+    int32_t recWorkId = 0;
+    if (file.read(&recWorkId, sizeof(recWorkId)) != static_cast<int>(sizeof(recWorkId))) continue;
+    if (recWorkId != workId) continue;
+
+    AozoraBookEntry entry;
+    memset(&entry, 0, sizeof(entry));
+    if (!file.seekSet(offset + 1) || file.read(&entry, sizeof(entry)) != static_cast<int>(sizeof(entry))) {
+      file.close();
+      return false;
+    }
+    file.close();
+    if (entry.filename[0] == '\0') return false;
+    utf8CopyTruncated(out, outSize, entry.filename);
+    return out[0] != '\0';
+  }
+
+  file.close();
+  return false;
+}
+
 bool AozoraIndexManager::addEntry(int32_t workId, const char* title, const char* author, const char* filename) {
   if (isDownloaded(workId)) return true;
 
   AozoraBookEntry entry;
   memset(&entry, 0, sizeof(entry));
   entry.workId = workId;
-  snprintf(entry.title, sizeof(entry.title), "%s", title);
-  snprintf(entry.author, sizeof(entry.author), "%s", author);
-  snprintf(entry.filename, sizeof(entry.filename), "%s", filename);
+  utf8CopyTruncated(entry.title, sizeof(entry.title), title);
+  utf8CopyTruncated(entry.author, sizeof(entry.author), author);
+  utf8CopyTruncated(entry.filename, sizeof(entry.filename), filename);
 
   // O_TRUNC 付きで開くと既存レコードが全消失するため、O_RDWR | O_CREAT で開く
   const bool binExists = Storage.exists(INDEX_BIN_PATH);
@@ -356,9 +388,9 @@ bool AozoraIndexManager::migrateFromJson_() {
     AozoraBookEntry entry;
     memset(&entry, 0, sizeof(entry));
     entry.workId = obj["work_id"] | 0;
-    snprintf(entry.title, sizeof(entry.title), "%s", (const char*)(obj["title"] | ""));
-    snprintf(entry.author, sizeof(entry.author), "%s", (const char*)(obj["author"] | ""));
-    snprintf(entry.filename, sizeof(entry.filename), "%s", (const char*)(obj["filename"] | ""));
+    utf8CopyTruncated(entry.title, sizeof(entry.title), (const char*)(obj["title"] | ""));
+    utf8CopyTruncated(entry.author, sizeof(entry.author), (const char*)(obj["author"] | ""));
+    utf8CopyTruncated(entry.filename, sizeof(entry.filename), (const char*)(obj["filename"] | ""));
 
     // 実ファイル存在チェック（欠損は自動的にスキップ）
     if (!recoverEntryFile_(entry)) {
@@ -493,9 +525,15 @@ bool AozoraIndexManager::rebuildFromDirectoryScan_() {
       AozoraBookEntry entry;
       memset(&entry, 0, sizeof(entry));
       entry.workId = workId;
-      snprintf(entry.title, sizeof(entry.title), "%.*s", static_cast<int>(titleLen), titleStart);
-      snprintf(entry.author, sizeof(entry.author), "%s", authorName);
-      snprintf(entry.filename, sizeof(entry.filename), "%s/%s", authorName, fname);
+      char rawTitle[96] = {};
+      const size_t copyLen = std::min(titleLen, sizeof(rawTitle) - 1);
+      memcpy(rawTitle, titleStart, copyLen);
+      rawTitle[copyLen] = '\0';
+      utf8CopyTruncated(entry.title, sizeof(entry.title), rawTitle);
+      utf8CopyTruncated(entry.author, sizeof(entry.author), authorName);
+      char relBuf[160] = {};
+      snprintf(relBuf, sizeof(relBuf), "%s/%s", authorName, fname);
+      utf8CopyTruncated(entry.filename, sizeof(entry.filename), relBuf);
 
       uint32_t offset = 0;
       if (!appendRecord_(dst, entry, offset)) {
@@ -529,39 +567,147 @@ bool AozoraIndexManager::rebuildFromDirectoryScan_() {
   return true;
 }
 
-static void sanitizeForFat32(const char* src, char* dest, size_t destSize) {
+// UTF-8 boundaries are preserved so FAT32 LFN (SdFat USE_UTF8_LONG_NAMES)
+// never receives truncated multi-byte sequences, forbidden chars, or trailing
+// spaces/dots that cause mkdir/open to fail.
+static void sanitizeForFat32(const char* src, char* dest, size_t destSize, const char* fallback) {
+  if (!dest || destSize == 0) return;
+  const size_t maxBytes = destSize - 1;
   size_t pos = 0;
-  for (size_t i = 0; src[i] && pos < destSize - 1; i++) {
-    unsigned char c = static_cast<unsigned char>(src[i]);
-    if (c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') {
-      dest[pos++] = '_';
-    } else {
-      dest[pos++] = static_cast<char>(c);
+
+  if (src) {
+    const auto* p = reinterpret_cast<const unsigned char*>(src);
+    while (*p && pos < maxBytes) {
+      const unsigned char c = *p;
+      if (c < 0x80) {
+        if (c < 0x20 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' ||
+            c == '*') {
+          dest[pos++] = '_';
+        } else {
+          dest[pos++] = static_cast<char>(c);
+        }
+        ++p;
+        continue;
+      }
+
+      size_t seqLen = 0;
+      if ((c & 0xE0) == 0xC0) {
+        seqLen = 2;
+      } else if ((c & 0xF0) == 0xE0) {
+        seqLen = 3;
+      } else if ((c & 0xF8) == 0xF0) {
+        seqLen = 4;
+      } else {
+        ++p;
+        continue;
+      }
+
+      bool valid = true;
+      for (size_t i = 1; i < seqLen; ++i) {
+        if ((p[i] & 0xC0) != 0x80) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) {
+        ++p;
+        continue;
+      }
+      if (pos + seqLen > maxBytes) break;
+      for (size_t i = 0; i < seqLen; ++i) {
+        dest[pos++] = static_cast<char>(p[i]);
+      }
+      p += seqLen;
     }
   }
+
+  // FAT32 LFN rejects or silently strips trailing spaces and dots.
+  while (pos > 0 && (dest[pos - 1] == ' ' || dest[pos - 1] == '.')) {
+    pos--;
+  }
   dest[pos] = '\0';
+
+  if (pos == 0 || strcmp(dest, ".") == 0 || strcmp(dest, "..") == 0) {
+    utf8CopyTruncated(dest, destSize, fallback ? fallback : "_");
+  }
+}
+
+// Keep author directory names compact (<= 30 UTF-8 bytes) so that
+// "<author>/<workId>_<title>.epub" fits inside AozoraBookEntry::filename[80]
+// while still leaving plenty of room (37-51 bytes, ~12-17 Japanese chars) for
+// the work title. When a long author name exceeds the limit, prefer splitting
+// at the surname separator (space or middle dot) rather than cutting mid-word.
+static constexpr size_t MAX_AUTHOR_DIR_BYTES = 30;
+static constexpr size_t MAX_TITLE_FILE_BYTES = 51;
+
+static void sanitizeAuthorDirName(const char* author, char* out, size_t outSize) {
+  const size_t limit = std::min(outSize, MAX_AUTHOR_DIR_BYTES + 1);
+  const size_t srcLen = author ? strlen(author) : 0;
+  if (srcLen > MAX_AUTHOR_DIR_BYTES) {
+    const size_t scanMax = std::min(srcLen, MAX_AUTHOR_DIR_BYTES);
+    size_t spaceSplit = 0;
+    size_t dotSplit = 0;
+    for (size_t i = 6; i < scanMax; ++i) {
+      const unsigned char c = static_cast<unsigned char>(author[i]);
+      if (c == ' ') {
+        spaceSplit = i;
+        break;
+      }
+      if (i + 2 < scanMax && c == 0xE3 && static_cast<unsigned char>(author[i + 1]) == 0x80 &&
+          static_cast<unsigned char>(author[i + 2]) == 0x80) {
+        spaceSplit = i;
+        break;
+      }
+      if (i + 2 < scanMax && c == 0xE3 && static_cast<unsigned char>(author[i + 1]) == 0x83 &&
+          static_cast<unsigned char>(author[i + 2]) == 0xBB) {
+        dotSplit = i;
+      }
+    }
+    const size_t splitPos = spaceSplit > 0 ? spaceSplit : dotSplit;
+    if (splitPos > 0) {
+      char trimmed[MAX_AUTHOR_DIR_BYTES + 1];
+      memcpy(trimmed, author, splitPos);
+      trimmed[splitPos] = '\0';
+      sanitizeForFat32(trimmed, out, limit, "unknown");
+      return;
+    }
+  }
+  sanitizeForFat32(author, out, limit, "unknown");
 }
 
 bool AozoraIndexManager::makeRelativePath(int workId, const char* title, const char* author, char* out,
                                           size_t outSize) {
   if (!out || outSize == 0) return false;
 
-  char safeAuthor[48];
-  sanitizeForFat32(author, safeAuthor, sizeof(safeAuthor));
+  char safeAuthor[MAX_AUTHOR_DIR_BYTES + 1];
+  sanitizeAuthorDirName(author, safeAuthor, sizeof(safeAuthor));
 
-  char safeTitle[52];
-  sanitizeForFat32(title, safeTitle, sizeof(safeTitle));
+  char prefix[MAX_AUTHOR_DIR_BYTES + 20];
+  const int prefixLen = snprintf(prefix, sizeof(prefix), "%s/%d_", safeAuthor, workId);
+  if (prefixLen <= 0 || static_cast<size_t>(prefixLen) >= sizeof(prefix)) return false;
 
-  const int written = snprintf(out, outSize, "%s/%d_%s.epub", safeAuthor, workId, safeTitle);
-  return written > 0 && static_cast<size_t>(written) < outSize;
+  // Ensure the relative path never exceeds either the caller buffer or
+  // AozoraBookEntry::filename (79 bytes + NUL) so the index never truncates it.
+  static constexpr size_t SUFFIX_LEN = 5;  // ".epub"
+  const size_t maxRelBytes = std::min(outSize - 1, sizeof(AozoraBookEntry::filename) - 1);
+  if (static_cast<size_t>(prefixLen) + SUFFIX_LEN + 1 > maxRelBytes) return false;
+
+  const size_t availTitleBytes =
+      std::min(MAX_TITLE_FILE_BYTES, maxRelBytes - static_cast<size_t>(prefixLen) - SUFFIX_LEN);
+  char safeTitle[MAX_TITLE_FILE_BYTES + 1];
+  sanitizeForFat32(title, safeTitle, availTitleBytes + 1, "book");
+
+  const int written = snprintf(out, outSize, "%s%s.epub", prefix, safeTitle);
+  return written > 0 && static_cast<size_t>(written) <= maxRelBytes;
 }
 
 bool AozoraIndexManager::ensureAuthorDirectory(const char* author) {
-  char safeAuthor[48];
-  sanitizeForFat32(author, safeAuthor, sizeof(safeAuthor));
+  char safeAuthor[MAX_AUTHOR_DIR_BYTES + 1];
+  sanitizeAuthorDirName(author, safeAuthor, sizeof(safeAuthor));
 
   char dirPath[80];
-  snprintf(dirPath, sizeof(dirPath), "%s/%s", AOZORA_DIR, safeAuthor);
+  const int written = snprintf(dirPath, sizeof(dirPath), "%s/%s", AOZORA_DIR, safeAuthor);
+  if (written <= 0 || static_cast<size_t>(written) >= sizeof(dirPath)) return false;
 
   if (Storage.exists(dirPath)) return true;
   return Storage.mkdir(dirPath);

@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Utf8.h>
 
 #include <algorithm>
 #include <cstring>
@@ -31,8 +32,8 @@ bool FavoriteAuthorsManager::load() {
   for (JsonObject obj : arr) {
     FavoriteAuthor entry;
     entry.authorId = obj["author_id"] | 0;
-    snprintf(entry.name, sizeof(entry.name), "%s", (const char*)(obj["name"] | ""));
-    snprintf(entry.kana, sizeof(entry.kana), "%s", (const char*)(obj["kana"] | ""));
+    utf8CopyTruncated(entry.name, sizeof(entry.name), (const char*)(obj["name"] | ""));
+    utf8CopyTruncated(entry.kana, sizeof(entry.kana), (const char*)(obj["kana"] | ""));
     entries_.push_back(entry);
   }
 
@@ -68,8 +69,8 @@ void FavoriteAuthorsManager::addAuthor(int id, const char* name, const char* kan
 
   FavoriteAuthor entry;
   entry.authorId = id;
-  snprintf(entry.name, sizeof(entry.name), "%s", name);
-  snprintf(entry.kana, sizeof(entry.kana), "%s", kana);
+  utf8CopyTruncated(entry.name, sizeof(entry.name), name);
+  utf8CopyTruncated(entry.kana, sizeof(entry.kana), kana);
   entries_.push_back(entry);
   sortEntries();
   save();

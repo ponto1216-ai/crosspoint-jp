@@ -106,6 +106,7 @@ class EpubReaderActivity final : public Activity {
   void adjustRubyOffset(RubyAdjustAxis axis, int delta);
   bool saveBookDirectionFields(uint16_t fields);
   bool saveBookGlobalField(uint16_t field);
+  bool saveGlobalTextAntiAliasing();
   void restoreActiveBookOverride();
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);
   void pageTurn(bool isForwardTurn);

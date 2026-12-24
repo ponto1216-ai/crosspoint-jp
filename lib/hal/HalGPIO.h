@@ -82,6 +82,8 @@ class HalGPIO {
   bool wasReleased(uint8_t buttonIndex) const;
   bool wasAnyReleased() const;
   unsigned long getHeldTime() const;
+  // True while a raw press/release transition is still inside the debounce window.
+  bool isDebouncePending() const;
   // Read physical contact without changing debounced state or input events.
   bool rawInputActive();
 

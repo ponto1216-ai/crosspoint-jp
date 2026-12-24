@@ -44,6 +44,9 @@ class AozoraIndexManager {
   /** O(log N) の workId 検索 */
   bool isDownloaded(int32_t workId) const;
 
+  /** workId に一致する保存済み相対パスを取得する（見つからない場合は false） */
+  bool getFilename(int32_t workId, char* out, size_t outSize) const;
+
   /** append-only 書き込み + ソート済み配列への挿入 */
   bool addEntry(int32_t workId, const char* title, const char* author, const char* filename);
 

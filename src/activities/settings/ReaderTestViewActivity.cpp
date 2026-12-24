@@ -4,20 +4,24 @@
 #include <Epub/ParsedText.h>
 #include <Epub/blocks/TextBlock.h>
 #include <FontCacheManager.h>
+#include <FontManager.h>
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
 #include <I18n.h>
+#include <ImageRenderBudget.h>
 #include <Logging.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "SdCardFontGlobals.h"
+#include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "components/UiLayout.h"
 
@@ -336,6 +340,14 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   configureSmallFont(vertical);
   const auto& direction = SETTINGS.getDirectionSettings(vertical);
   const int fontId = SETTINGS.getReaderFontId(vertical);
+  const int offsetX = rubyOffset(direction.rubyOffsetX) + (vertical ? 0 : 10);
+  const int offsetY = rubyOffset(direction.rubyOffsetY);
+  struct PlacedBlock {
+    std::unique_ptr<TextBlock> block;
+    int x;
+    int y;
+  };
+  std::vector<PlacedBlock> placedBlocks;
   if (fontId != 0 && contentWidth > 0 && contentHeight > 0) {
     const int rubyFontId = resolveRubyFont(direction, fontId);
     if (vertical) {
@@ -358,8 +370,6 @@ void ReaderTestViewActivity::render(RenderLock&&) {
       cache->prewarmCache(fontId, "太字Bold", 0x02);
     }
     TextBlock::rubyFontId = rubyFontId;
-    const int offsetX = rubyOffset(direction.rubyOffsetX) + (vertical ? 0 : 10);
-    const int offsetY = rubyOffset(direction.rubyOffsetY);
     if (vertical) {
       renderer.setVerticalCharSpacing(direction.charSpacing);
       // Mirror ChapterHtmlSlimParser::addLineToPage(): in vertical writing,
@@ -379,7 +389,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
                                        columns.push_back(std::move(column));
                                        return true;
                                      });
-        for (const auto& column : columns) {
+        for (auto& column : columns) {
           int annotationRightInset = 0;
           if (column->hasRuby() || column->hasEmphasis()) {
             const int overflow = column->annotationRightOverflow(renderer, fontId, columnWidth);
@@ -389,7 +399,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
           }
           const int columnX = nextColumnX - annotationRightInset;
           if (columnX < left) break;
-          column->render(renderer, fontId, columnX, top, contentWidth, contentHeight, left, top, offsetX, offsetY);
+          placedBlocks.push_back({std::move(column), columnX, top});
           firstColumn = false;
           nextColumnX = columnX - (columnWidth + columnSpacing);
         }
@@ -412,7 +422,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
                                        lines.push_back(std::move(line));
                                        return true;
                                      });
-        for (const auto& line : lines) {
+        for (auto& line : lines) {
           if (line->hasRuby() || line->hasEmphasis()) {
             const int annotationInset = line->annotationTopInset(renderer, fontId);
             // The configured line spacing already creates part of this clearance.
@@ -421,7 +431,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
             y += (y == top) ? annotationInset : std::max(0, annotationInset - existingLeading);
           }
           if (y + bodyLineHeight > bottom) break;
-          line->render(renderer, fontId, left, y, contentWidth, contentHeight, left, top, offsetX, offsetY);
+          placedBlocks.push_back({std::move(line), left, y});
           y += lineAdvance;
         }
         if (y + bodyLineHeight > bottom) break;
@@ -431,6 +441,13 @@ void ReaderTestViewActivity::render(RenderLock&&) {
       }
     }
   }
+  auto renderSampleBlocks = [&]() {
+    for (const auto& item : placedBlocks) {
+      item.block->render(renderer, fontId, item.x, item.y, contentWidth, contentHeight, left, top, offsetX, offsetY);
+    }
+  };
+  renderSampleBlocks();
+
   const auto labels =
       rubyAdjustActive
           ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_DONE), tr(STR_RUBY_X_MINUS), tr(STR_RUBY_X_PLUS))
@@ -441,5 +458,39 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   } else {
     GUI.drawSideButtonHints(renderer, tr(STR_PREVIOUS), tr(STR_NEXT));
   }
-  renderer.displayBuffer();
+
+  auto* fcm = renderer.getFontCacheManager();
+  const bool wantsAa = !placedBlocks.empty() && SETTINGS.textAntiAliasing &&
+                       !FontManager::getInstance().isExternalFontEnabled() && !(fcm && fcm->isSdPrewarmFailed());
+  ReaderUtils::StripScratchPtr stripScratch(nullptr, ReaderUtils::FreeDeleter{});
+  bool willRunAa = false;
+  if (wantsAa) {
+    if (renderer.supportsStripGrayscale()) {
+      const size_t stripBytes =
+          static_cast<size_t>(renderer.getDisplayWidthBytes()) * ReaderUtils::GRAYSCALE_STRIP_ROWS;
+      stripScratch = ReaderUtils::allocateStripScratch(stripBytes, imagerenderbudget::TEXT_AA_STRIP_HEADROOM_BYTES);
+      willRunAa = stripScratch != nullptr;
+      if (!willRunAa) {
+        LOG_INF("RTV", "Skipping preview text anti-aliasing (low heap for %u B strip scratch: free=%u maxAlloc=%u)",
+                static_cast<unsigned>(stripBytes), static_cast<unsigned>(ESP.getFreeHeap()),
+                static_cast<unsigned>(ESP.getMaxAllocHeap()));
+      }
+    } else {
+      const size_t freeHeap = ESP.getFreeHeap();
+      const size_t maxAlloc = ESP.getMaxAllocHeap();
+      willRunAa = imagerenderbudget::canStoreBwBuffer(renderer.getBufferSize(), freeHeap, maxAlloc);
+      if (!willRunAa) {
+        LOG_INF("RTV", "Skipping preview text anti-aliasing (low heap: free=%u maxAlloc=%u need=%u)",
+                static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAlloc),
+                static_cast<unsigned>(renderer.getBufferSize() + imagerenderbudget::MIN_STORE_HEADROOM_BYTES));
+      }
+    }
+  }
+
+  if (willRunAa) {
+    renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+    ReaderUtils::renderAntiAliased(renderer, renderSampleBlocks, stripScratch.get());
+  } else {
+    renderer.displayBuffer();
+  }
 }

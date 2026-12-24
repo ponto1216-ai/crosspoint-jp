@@ -42,6 +42,7 @@ class EpubReaderMenuActivity final : public Activity {
     GENERATE_CACHE,
     DELETE_CACHE,
     TILT_PAGE_TURN,
+    TEXT_ANTI_ALIASING,
     BLUETOOTH,
     SD_SYNC,
   };
@@ -52,7 +53,8 @@ class EpubReaderMenuActivity final : public Activity {
                                   Epub::CacheGenerationStatus cacheStatus,
                                   std::function<void()> onFirstLineIndentChanged = nullptr,
                                   std::function<void()> onInvertImagesChanged = nullptr,
-                                  std::function<void()> onFontSizeChanged = nullptr);
+                                  std::function<void()> onFontSizeChanged = nullptr,
+                                  std::function<void()> onTextAntiAliasingChanged = nullptr);
 
   void onEnter() override;
   void onExit() override;
@@ -99,6 +101,7 @@ class EpubReaderMenuActivity final : public Activity {
   std::function<void()> onFirstLineIndentChanged;
   std::function<void()> onInvertImagesChanged;
   std::function<void()> onFontSizeChanged;
+  std::function<void()> onTextAntiAliasingChanged;
 
   bool currentValueIsEditable() const;
   bool changeCurrentValue(int delta, bool toggleValue = false);

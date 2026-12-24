@@ -21,6 +21,54 @@ std::string utf8ComposeNfc(const std::string& in);
 // incomplete trailing bytes are excluded.
 int utf8SafeTruncateBuffer(const char* buf, int len);
 
+// Copy a UTF-8 string into a fixed-size char buffer without splitting
+// multi-byte sequences or emitting invalid UTF-8 bytes. Always null-terminates
+// when destSize > 0 and returns the number of bytes written (excluding NUL).
+inline size_t utf8CopyTruncated(char* dest, size_t destSize, const char* src) {
+  if (!dest || destSize == 0) return 0;
+  if (!src) {
+    dest[0] = '\0';
+    return 0;
+  }
+  const size_t maxBytes = destSize - 1;
+  size_t pos = 0;
+  const auto* p = reinterpret_cast<const unsigned char*>(src);
+  while (*p && pos < maxBytes) {
+    const unsigned char c = *p;
+    size_t seqLen = 1;
+    if (c < 0x80) {
+      seqLen = 1;
+    } else if ((c & 0xE0) == 0xC0) {
+      seqLen = 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      seqLen = 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      seqLen = 4;
+    } else {
+      ++p;
+      continue;
+    }
+    bool valid = true;
+    for (size_t i = 1; i < seqLen; ++i) {
+      if ((p[i] & 0xC0) != 0x80) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid) {
+      ++p;
+      continue;
+    }
+    if (pos + seqLen > maxBytes) break;
+    for (size_t i = 0; i < seqLen; ++i) {
+      dest[pos++] = static_cast<char>(p[i]);
+    }
+    p += seqLen;
+  }
+  dest[pos] = '\0';
+  return pos;
+}
+
 // Returns true for CJK characters that allow line breaks on either side without hyphenation.
 // Covers CJK Unified Ideographs, Hiragana, Katakana, Hangul Syllables, CJK punctuation,
 // and fullwidth forms — the ranges where word boundaries are implicit per character.

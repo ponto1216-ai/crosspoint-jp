@@ -171,6 +171,7 @@ FontCacheManager::PrewarmScope::PrewarmScope(FontCacheManager& manager) : manage
   memset(manager_->scanCompressedStyleCounts_, 0, sizeof(manager_->scanCompressedStyleCounts_));
   manager_->hasScanCompressedFont_ = false;
   manager_->scanCompressedFontId_ = 0;
+  manager_->sdPrewarmFailed_ = false;
 }
 
 void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
@@ -198,6 +199,9 @@ void FontCacheManager::PrewarmScope::endScanAndPrewarm() {
     const uint32_t glyphCacheStartedAt = SD_FONT_DIAG_NOW_US();
     SD_FONT_DIAG_LOG("glyph_cache_before", styleMask);
     entry.font->prewarm(entry.text.c_str(), styleMask);
+    if (entry.font->lastPrewarmFailed()) {
+      manager_->sdPrewarmFailed_ = true;
+    }
     SD_FONT_DIAG_LOG_AFTER("glyph_cache_after", styleMask, glyphCacheStartedAt);
     entry.text.clear();
     entry.text.shrink_to_fit();

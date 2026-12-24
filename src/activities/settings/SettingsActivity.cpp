@@ -97,6 +97,9 @@ const char* SettingsActivity::currentSettingDescription() const {
       return tr(STR_READER_TEST_VIEW_DESC);
     case SettingAction::AozoraBunko:
     case SettingAction::None:
+      if ((*currentSettings)[settingIndex].nameId == StrId::STR_TEXT_AA) {
+        return tr(STR_READER_SETTING_DESC_TEXT_AA);
+      }
       return "";
   }
   return "";

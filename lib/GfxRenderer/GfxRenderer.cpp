@@ -297,6 +297,26 @@ void GfxRenderer::FrameBufferLoan::end() {
   }
 }
 
+uint8_t* GfxRenderer::lendFrameBufferForTls(uint32_t* sizeOut) {
+#ifndef SIMULATOR
+  uint8_t* storage = display.lendFrameBufferStorage(sizeOut);
+  if (storage != nullptr) {
+    frameBuffer = nullptr;
+  }
+  return storage;
+#else
+  if (sizeOut != nullptr) *sizeOut = 0;
+  return nullptr;
+#endif
+}
+
+void GfxRenderer::returnFrameBufferFromTls() {
+#ifndef SIMULATOR
+  display.returnFrameBufferStorage();
+  frameBuffer = display.getFrameBuffer();
+#endif
+}
+
 void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
   auto result = fontMap.insert({fontId, font});
   if (!result.second) {
@@ -361,16 +381,22 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
 
   const uint8_t* bitmap = renderer.getGlyphBitmap(fontData, glyph);
 
-  if (bitmap != nullptr) {
+  if (bitmap != nullptr && width > 0 && height > 0) {
     // For Normal:  outer loop advances screenY, inner loop advances screenX
     // For Rotated: outer loop advances screenX, inner loop advances screenY (in reverse)
     int outerBase, innerBase;
     if constexpr (rotation == TextRotation::Rotated90CW) {
       outerBase = cursorX + fontData->ascender - top;  // screenX = outerBase + glyphY
       innerBase = cursorY - left;                      // screenY = innerBase - glyphX
+      if (!renderer.glyphIntersectsStrip(outerBase, innerBase - (width - 1), outerBase + height - 1, innerBase)) {
+        return;
+      }
     } else {
       outerBase = cursorY - top;   // screenY = outerBase + glyphY
       innerBase = cursorX + left;  // screenX = innerBase + glyphX
+      if (!renderer.glyphIntersectsStrip(innerBase, outerBase, innerBase + width - 1, outerBase + height - 1)) {
+        return;
+      }
     }
 
     if (is2Bit) {
@@ -456,8 +482,21 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
     return;
   }
 
+  // Tiled grayscale: redirect writes to the strip scratch and clip to the
+  // active physical band while keeping the BW framebuffer untouched.
+  uint8_t* target = frameBuffer;
+  uint32_t rowY = static_cast<uint32_t>(phyY);
+  if (_stripActive) {
+    if (phyY < _stripY0 || phyY >= _stripY0 + _stripRows) {
+      return;
+    }
+    target = _stripBuf;
+    rowY = static_cast<uint32_t>(phyY - _stripY0);
+  }
+  if (!target) return;
+
   // Calculate byte position and bit position
-  const uint32_t byteIndex = static_cast<uint32_t>(phyY) * panelWidthBytes + (phyX / 8);
+  const uint32_t byteIndex = rowY * panelWidthBytes + (phyX / 8);
   const uint8_t bitPosition = 7 - (phyX % 8);  // MSB first
 
   // In dark mode, invert the pixel state (black <-> white)
@@ -468,9 +507,9 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
   const bool actualState = shouldInvert ? !state : state;
 
   if (actualState) {
-    frameBuffer[byteIndex] &= ~(1 << bitPosition);  // Clear bit = black pixel
+    target[byteIndex] &= ~(1 << bitPosition);  // Clear bit = black pixel
   } else {
-    frameBuffer[byteIndex] |= 1 << bitPosition;  // Set bit = white pixel
+    target[byteIndex] |= 1 << bitPosition;  // Set bit = white pixel
   }
 }
 
@@ -1073,7 +1112,8 @@ template <Color C>
 void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const int height) const {
   if constexpr (C == Color::Clear) return;
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
-  if (width <= 0 || height <= 0 || frameBuffer == nullptr) return;
+  uint8_t* const target = _stripActive ? _stripBuf : frameBuffer;
+  if (width <= 0 || height <= 0 || target == nullptr) return;
 
   const int x0 = std::max(0, x);
   const int y0 = std::max(0, y);
@@ -1088,6 +1128,10 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   const int physicalX1 = std::max(ax, bx);
   const int physicalY0 = std::min(ay, by);
   const int physicalY1 = std::max(ay, by);
+  const int originY = _stripActive ? _stripY0 : 0;
+  const int pyStart = _stripActive ? std::max(physicalY0, _stripY0) : physicalY0;
+  const int pyEnd = _stripActive ? std::min(physicalY1, _stripY0 + _stripRows - 1) : physicalY1;
+  if (pyStart > pyEnd) return;
   const int byteStart = physicalX0 >> 3;
   const int byteEnd = physicalX1 >> 3;
   const uint8_t headMask = static_cast<uint8_t>(0xFFu >> (physicalX0 & 7));
@@ -1097,8 +1141,8 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   if constexpr (C == Color::Black || C == Color::White) {
     const bool physicalBlack = invert ? C != Color::Black : C == Color::Black;
     const uint8_t fillByte = physicalBlack ? 0x00u : 0xFFu;
-    for (int py = physicalY0; py <= physicalY1; ++py) {
-      uint8_t* row = frameBuffer + static_cast<uint32_t>(py) * panelWidthBytes;
+    for (int py = pyStart; py <= pyEnd; ++py) {
+      uint8_t* row = target + static_cast<uint32_t>(py - originY) * panelWidthBytes;
       if (byteStart == byteEnd) {
         const uint8_t mask = headMask & tailMask;
         if (physicalBlack)
@@ -1169,9 +1213,9 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
     }
     blackMasks[sampleY & 1] = mask;
   }
-  for (int py = physicalY0; py <= physicalY1; ++py) {
+  for (int py = pyStart; py <= pyEnd; ++py) {
     const uint8_t whitePattern = static_cast<uint8_t>(~blackMasks[py & 1]);
-    uint8_t* row = frameBuffer + static_cast<uint32_t>(py) * panelWidthBytes;
+    uint8_t* row = target + static_cast<uint32_t>(py - originY) * panelWidthBytes;
     if (byteStart == byteEnd) {
       const uint8_t mask = headMask & tailMask;
       row[byteStart] = static_cast<uint8_t>((row[byteStart] & ~mask) | (whitePattern & mask));
@@ -1392,6 +1436,17 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   }
   LOG_DBG("GFX", "Scaling by %f - %s", scale, isScaled ? "scaled" : "not scaled");
 
+  if (_stripActive) {
+    const int visW = std::max(0, bitmap.getWidth() - 2 * cropPixX);
+    const int visH = std::max(0, bitmap.getHeight() - 2 * cropPixY);
+    const int outW = isScaled ? static_cast<int>(std::ceil(visW * scale)) : visW;
+    const int outH = isScaled ? static_cast<int>(std::ceil(visH * scale)) : visH;
+    if (outW <= 0 || outH <= 0 || !glyphIntersectsStrip(x, y, x + outW, y + outH)) {
+      cleanup();
+      return;
+    }
+  }
+
   if (darkMode && renderMode == BW) {
     const int sourceWidth = static_cast<int>((1.0f - cropX) * bitmap.getWidth() - cropPixX);
     const int sourceHeight = static_cast<int>((1.0f - cropY) * bitmap.getHeight() - cropPixY);
@@ -1583,6 +1638,7 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
 
 void GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
                                  const int maxHeight) const {
+  if (renderMode != BW) return;
   // Cover art and images should keep their original colors in dark mode
   skipDarkModeForImages = true;
   auto cleanup = [this]() { skipDarkModeForImages = false; };
@@ -1737,9 +1793,45 @@ static unsigned long start_ms = 0;
 
 void GfxRenderer::clearScreen(const uint8_t color) const {
   start_ms = millis();
+  if (_stripActive) {
+    // Clear only the active strip scratch, leaving the BW framebuffer intact.
+    memset(_stripBuf, color, static_cast<size_t>(panelWidthBytes) * _stripRows);
+    return;
+  }
   // Dark mode: invert the default white (0xFF) background to black (0x00).
   // Grayscale prep passes clearScreen(0x00) and is not affected.
   display.clearScreen((darkMode && color == 0xFF) ? 0x00 : color);
+}
+
+void GfxRenderer::beginStripTarget(uint8_t* scratch, const int stripY0, const int stripRows) const {
+  if (!scratch || stripRows <= 0 || stripY0 < 0 || stripY0 > static_cast<int>(panelHeight) - stripRows) {
+    LOG_ERR("GFX", "Invalid strip target: y=%d rows=%d panelH=%u", stripY0, stripRows,
+            static_cast<unsigned>(panelHeight));
+    return;
+  }
+  _stripBuf = scratch;
+  _stripY0 = stripY0;
+  _stripRows = stripRows;
+  _stripActive = true;
+}
+
+void GfxRenderer::endStripTarget() const {
+  _stripActive = false;
+  _stripBuf = nullptr;
+  _stripY0 = 0;
+  _stripRows = 0;
+}
+
+bool GfxRenderer::glyphIntersectsStrip(const int x0, const int y0, const int x1, const int y1) const {
+  if (!_stripActive) {
+    return true;
+  }
+  int ax = 0, ay = 0, bx = 0, by = 0;
+  rotateCoordinates(orientation, x0, y0, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x1, y1, &bx, &by, panelWidth, panelHeight);
+  const int minY = ay < by ? ay : by;
+  const int maxY = ay > by ? ay : by;
+  return !(maxY < _stripY0 || minY >= _stripY0 + _stripRows);
 }
 
 void GfxRenderer::invertScreen() const {
@@ -2297,21 +2389,23 @@ void GfxRenderer::drawTextVertical(const int fontId, const int x, const int y, c
       const int drawX = x + vertGlyph->left;
       const int drawY = yPos + ascender - vertGlyph->top;
 
-      int pixelPosition = 0;
-      for (int glyphY = 0; glyphY < vertGlyph->height; glyphY++) {
-        const int screenY = drawY + glyphY;
-        for (int glyphX = 0; glyphX < vertGlyph->width; glyphX++, pixelPosition++) {
-          const int screenX = drawX + glyphX;
-          const uint8_t byte = vertBitmap[pixelPosition >> 2];
-          const uint8_t bit_index = (3 - (pixelPosition & 3)) * 2;
-          const uint8_t bmpVal = 3 - ((byte >> bit_index) & 0x3);
+      if (glyphIntersectsStrip(drawX, drawY, drawX + vertGlyph->width - 1, drawY + vertGlyph->height - 1)) {
+        int pixelPosition = 0;
+        for (int glyphY = 0; glyphY < vertGlyph->height; glyphY++) {
+          const int screenY = drawY + glyphY;
+          for (int glyphX = 0; glyphX < vertGlyph->width; glyphX++, pixelPosition++) {
+            const int screenX = drawX + glyphX;
+            const uint8_t byte = vertBitmap[pixelPosition >> 2];
+            const uint8_t bit_index = (3 - (pixelPosition & 3)) * 2;
+            const uint8_t bmpVal = 3 - ((byte >> bit_index) & 0x3);
 
-          if (renderMode == BW && bmpVal < 3) {
-            drawPixel(screenX, screenY, black);
-          } else if (renderMode == GRAYSCALE_MSB && (bmpVal == 1 || bmpVal == 2)) {
-            drawPixel(screenX, screenY, false);
-          } else if (renderMode == GRAYSCALE_LSB && bmpVal == 1) {
-            drawPixel(screenX, screenY, false);
+            if (renderMode == BW && bmpVal < 3) {
+              drawPixel(screenX, screenY, black);
+            } else if (renderMode == GRAYSCALE_MSB && (bmpVal == 1 || bmpVal == 2)) {
+              drawPixel(screenX, screenY, false);
+            } else if (renderMode == GRAYSCALE_LSB && bmpVal == 1) {
+              drawPixel(screenX, screenY, false);
+            }
           }
         }
       }
@@ -2527,30 +2621,33 @@ void GfxRenderer::drawTextSideways(const int fontId, const int x, const int y, c
       }
       const int baseY = yPosPx + drawLeft;
 
-      for (int glyphY = 0; glyphY < glyph->height; glyphY++) {
-        // Map glyph row to scaled screen X
-        const int screenX = needsScale ? (baseX - (glyphY * scale >> 8)) : (baseX - glyphY);
-        for (int glyphX = 0; glyphX < glyph->width; glyphX++) {
-          const int screenY = needsScale ? (baseY + (glyphX * scale >> 8)) : (baseY + glyphX);
-          const int pixelPosition = glyphY * glyph->width + glyphX;
+      if (glyph->width > 0 && glyph->height > 0 &&
+          glyphIntersectsStrip(baseX - std::max(0, drawH), baseY, baseX, baseY + std::max(0, drawW))) {
+        for (int glyphY = 0; glyphY < glyph->height; glyphY++) {
+          // Map glyph row to scaled screen X
+          const int screenX = needsScale ? (baseX - (glyphY * scale >> 8)) : (baseX - glyphY);
+          for (int glyphX = 0; glyphX < glyph->width; glyphX++) {
+            const int screenY = needsScale ? (baseY + (glyphX * scale >> 8)) : (baseY + glyphX);
+            const int pixelPosition = glyphY * glyph->width + glyphX;
 
-          if (fontData->is2Bit) {
-            const uint8_t byte = bitmap[pixelPosition / 4];
-            const uint8_t bit_index = (3 - pixelPosition % 4) * 2;
-            const uint8_t bmpVal = 3 - ((byte >> bit_index) & 0x3);
+            if (fontData->is2Bit) {
+              const uint8_t byte = bitmap[pixelPosition / 4];
+              const uint8_t bit_index = (3 - pixelPosition % 4) * 2;
+              const uint8_t bmpVal = 3 - ((byte >> bit_index) & 0x3);
 
-            if (renderMode == BW && bmpVal < 3) {
-              drawPixel(screenX, screenY, black);
-            } else if (renderMode == GRAYSCALE_MSB && (bmpVal == 1 || bmpVal == 2)) {
-              drawPixel(screenX, screenY, false);
-            } else if (renderMode == GRAYSCALE_LSB && bmpVal == 1) {
-              drawPixel(screenX, screenY, false);
-            }
-          } else {
-            const uint8_t byte = bitmap[pixelPosition / 8];
-            const uint8_t bit_index = 7 - (pixelPosition % 8);
-            if ((byte >> bit_index) & 1) {
-              drawPixel(screenX, screenY, black);
+              if (renderMode == BW && bmpVal < 3) {
+                drawPixel(screenX, screenY, black);
+              } else if (renderMode == GRAYSCALE_MSB && (bmpVal == 1 || bmpVal == 2)) {
+                drawPixel(screenX, screenY, false);
+              } else if (renderMode == GRAYSCALE_LSB && bmpVal == 1) {
+                drawPixel(screenX, screenY, false);
+              }
+            } else {
+              const uint8_t byte = bitmap[pixelPosition / 8];
+              const uint8_t bit_index = 7 - (pixelPosition % 8);
+              if ((byte >> bit_index) & 1) {
+                drawPixel(screenX, screenY, black);
+              }
             }
           }
         }
@@ -2708,7 +2805,9 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
 
     const uint8_t* bitmap = getGlyphBitmap(fontData, glyph);
 
-    if (bitmap != nullptr) {
+    if (bitmap != nullptr && width > 0 && height > 0 &&
+        glyphIntersectsStrip(x + fontData->ascender - top, yPos - left - (width - 1),
+                             x + fontData->ascender - top + height - 1, yPos - left)) {
       for (int glyphY = 0; glyphY < height; glyphY++) {
         for (int glyphX = 0; glyphX < width; glyphX++) {
           const int pixelPosition = glyphY * width + glyphX;
@@ -2888,11 +2987,11 @@ size_t GfxRenderer::getRegionByteSize(int x, int y, int width, int height) const
   return (bits + 7) / 8;
 }
 
-uint8_t* GfxRenderer::getWriteTarget() const { return getFrameBuffer(); }
+uint8_t* GfxRenderer::getWriteTarget() const { return _stripActive ? _stripBuf : getFrameBuffer(); }
 
-int GfxRenderer::getWriteOriginY() const { return 0; }
+int GfxRenderer::getWriteOriginY() const { return _stripActive ? _stripY0 : 0; }
 
-int GfxRenderer::getWriteRows() const { return getDisplayHeight(); }
+int GfxRenderer::getWriteRows() const { return _stripActive ? _stripRows : getDisplayHeight(); }
 
 bool GfxRenderer::copyRegionToBuffer(int x, int y, int width, int height, uint8_t* outBuffer, size_t outBufferSize) {
   if (!outBuffer || width <= 0 || height <= 0) {
@@ -2998,6 +3097,26 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
 void GfxRenderer::copyGrayscaleLsbBuffers() const { display.copyGrayscaleLsbBuffers(frameBuffer); }
 
 void GfxRenderer::copyGrayscaleMsbBuffers() const { display.copyGrayscaleMsbBuffers(frameBuffer); }
+
+void GfxRenderer::writeGrayscalePlaneStrip(const bool lsbPlane, const uint8_t* scratch, const int yStart,
+                                           const int numRows) const {
+#ifndef SIMULATOR
+  display.writeGrayscalePlaneStrip(lsbPlane, scratch, static_cast<uint16_t>(yStart), static_cast<uint16_t>(numRows));
+#else
+  (void)lsbPlane;
+  (void)scratch;
+  (void)yStart;
+  (void)numRows;
+#endif
+}
+
+bool GfxRenderer::supportsStripGrayscale() const {
+#ifndef SIMULATOR
+  return display.supportsStripGrayscale();
+#else
+  return false;
+#endif
+}
 
 void GfxRenderer::displayGrayscaleBase(const HalDisplay::RefreshMode fallback) const {
   display.displayGrayscaleBase(fallback, fadingFix);
@@ -3264,7 +3383,12 @@ void GfxRenderer::renderChar(const int fontId, const EpdFontFamily& fontFamily, 
   const bool synthBoldSecondAxis = synthBold && std::min(drawW, drawH) >= 18;
   const int boldPasses = synthBold ? (synthBoldSecondAxis ? 4 : 2) : 1;
 
-  if (bitmap != nullptr) {
+  const int glyphX0 = *x + drawLeft;
+  const int glyphY0 = *y - drawTop;
+  const int glyphX1 = glyphX0 + std::max(0, drawW) + (synthBold ? 1 : 0);
+  const int glyphY1 = glyphY0 + std::max(0, drawH) + (synthBoldSecondAxis ? 1 : 0);
+
+  if (bitmap != nullptr && drawW > 0 && drawH > 0 && glyphIntersectsStrip(glyphX0, glyphY0, glyphX1, glyphY1)) {
     for (int pass = 0; pass < boldPasses; pass++) {
       const int xBoldOffset = pass == 1 || pass == 3 ? 1 : 0;
       const int yBoldOffset = pass == 2 || pass == 3 ? 1 : 0;

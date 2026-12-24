@@ -9,6 +9,7 @@
 
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
 #include <I18n.h>
@@ -73,7 +74,14 @@ void XtcReaderActivity::onExit() {
 
 void XtcReaderActivity::loop() {
   rememberBookOnceRendered();
-  READING_HISTORY.tick();
+  const bool inputBusy =
+      mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || gpio.isDebouncePending() || gpio.rawInputActive();
+  if (!inputBusy && !RenderLock::peek() && READING_HISTORY.needsPeriodicSave()) {
+    HalPowerManager::Lock powerLock;
+    READING_HISTORY.tick(true);
+  } else {
+    READING_HISTORY.tick(false);
+  }
   if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) READING_HISTORY.noteInteraction();
   // リーダーメニューを開く
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {

@@ -27,6 +27,7 @@ class FontCacheManager {
 
   // Scan-mode API: called by GfxRenderer::drawText() during scan pass
   bool isScanning() const;
+  bool isSdPrewarmFailed() const { return sdPrewarmFailed_; }
   void recordText(const char* text, int fontId, EpdFontFamily::Style style);
 
   // The FontDecompressor pointer, needed by GfxRenderer::getGlyphBitmap()
@@ -79,4 +80,5 @@ class FontCacheManager {
   // so a valid negative ID is not mistaken for the empty-slot marker.
   bool hasScanCompressedFont_ = false;
   int scanCompressedFontId_ = 0;
+  bool sdPrewarmFailed_ = false;
 };

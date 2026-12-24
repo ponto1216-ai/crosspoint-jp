@@ -977,13 +977,19 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (!PageRemote::fullSpeed && millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
+    const bool inputTransitionActive = gpio.isDebouncePending() || gpio.rawInputActive();
+    if (inputTransitionActive) {
+      // A physical press or release is active or inside the 5 ms debounce
+      // window. Restore normal CPU speed immediately and re-poll right after
+      // DEBOUNCE_DELAY so brief taps or switch bounce on discrete GPIO keys
+      // (X4 Classic) cannot be dropped across an idle sleep slice.
+      powerManager.setPowerSaving(false);
+      delay(6);
+    } else if (!PageRemote::fullSpeed && millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
 #ifndef CROSSPOINT_HEAP_TRACE
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
 #endif
-      // Heap tracing continuously streams USB data even while the reader is
-      // idle. Keep its CPU/APB clocks at normal speed; retain the loop delay.
 #ifdef SIMULATOR
       delay(50);
 #else
@@ -991,8 +997,11 @@ void loop() {
       // update can debounce short presses with consecutive input samples.
       const unsigned long idleStart = millis();
       while (millis() - idleStart < 50) {
-        delay(10);
-        if (gpio.rawInputActive()) break;
+        delay(5);
+        if (gpio.rawInputActive() || gpio.isDebouncePending()) {
+          powerManager.setPowerSaving(false);
+          break;
+        }
       }
 #endif
     } else {

@@ -21,8 +21,9 @@ namespace bleturner {bool busy=false; bool holdsHeap(){return busy;}}
 int queried=0, powerCalls=0, delayMs=0, yields=0, gives=0;
 bool saving=false;
 bool rawInput=false;
+bool debouncePending=false;
 struct HalGPIO {static constexpr uint8_t BTN_POWER=6;};
-struct {bool rawInputActive(){return rawInput;}bool isPressed(uint8_t){return false;}} gpio;
+struct {bool isDebouncePending() const {return debouncePending;}bool rawInputActive(){return rawInput;}bool isPressed(uint8_t){return false;}} gpio;
 unsigned lastActivityTime=0;
 unsigned nowMs=200;
 struct Manager {
@@ -37,14 +38,15 @@ unsigned millis(){return nowMs;}
 void delay(int ms){delayMs+=ms;nowMs+=ms;}
 void yield(){++yields;}
 ''' + locks + "\nvoid schedule(){\n" + tail + r'''
-void reset(){held=false;hint=false;rawInput=false;queried=powerCalls=delayMs=yields=gives=0;lastActivityTime=0;nowMs=200;}
+void reset(){held=false;hint=false;rawInput=false;debouncePending=false;queried=powerCalls=delayMs=yields=gives=0;lastActivityTime=0;nowMs=200;}
 int main(){
  reset();held=true;schedule();assert(held&&queried==0&&powerCalls==0&&delayMs==10&&gives==0);
  reset();PageRemote::fullSpeed=true;schedule();assert(powerCalls==0&&delayMs==10);
  PageRemote::fullSpeed=false;
  reset();hint=true;schedule();assert(!held&&queried==1&&powerCalls==1&&!saving&&yields==1&&gives==1);
  reset();schedule();assert(!held&&saving&&powerCalls==1&&delayMs==50&&gives==1);
- reset();rawInput=true;schedule();assert(!held&&saving&&delayMs==10&&gives==1);
+ reset();saving=true;rawInput=true;schedule();assert(!held&&!saving&&powerCalls==1&&delayMs==6&&gives==1);
+ reset();saving=true;debouncePending=true;schedule();assert(!held&&!saving&&powerCalls==1&&delayMs==6&&gives==1);
  reset();lastActivityTime=199;schedule();assert(!held&&powerCalls==0&&delayMs==10&&gives==1);
  reset();{RenderLock lock;assert(lock.ownsLock());}assert(!held&&gives==1);
 }
