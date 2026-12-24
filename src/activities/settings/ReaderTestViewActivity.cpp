@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <new>
 #include <string>
@@ -24,6 +25,7 @@
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "components/UiLayout.h"
+#include "fontIds.h"
 
 namespace {
 
@@ -194,15 +196,101 @@ int resolveRubyFont(const DirectionSettings& settings, const int bodyFontId) {
   return bodyFontId;
 }
 
+constexpr uint8_t kCharSpacingPresets[] = {0, 8, 15, 30, 50};
+constexpr uint8_t kMarginPresets[] = {5, 8, 10, 20, 40};
+constexpr uint8_t kExtraSpacingPresets[] = {0, 1, 2, 3, 4};
+constexpr StrId kPresetLabels[] = {StrId::STR_MINIMUM, StrId::STR_TIGHT, StrId::STR_STANDARD, StrId::STR_WIDE,
+                                   StrId::STR_MAXIMUM};
+
+template <size_t N>
+size_t closestPresetIndex(const uint8_t (&presets)[N], const uint8_t value) {
+  size_t bestIdx = 0;
+  int bestDiff = std::abs(static_cast<int>(presets[0]) - static_cast<int>(value));
+  for (size_t i = 1; i < N; ++i) {
+    const int diff = std::abs(static_cast<int>(presets[i]) - static_cast<int>(value));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+template <size_t N>
+const char* presetLabel(const uint8_t (&presets)[N], const uint8_t value) {
+  return I18N.get(kPresetLabels[closestPresetIndex(presets, value)]);
+}
+
+std::string formatFontSizeShort(const DirectionSettings& settings) {
+  auto& fontMgr = FontManager::getInstance();
+  if (fontMgr.getSelectedIndex() >= 0) {
+    const FontInfo* info = fontMgr.getFontInfo(fontMgr.getSelectedIndex());
+    if (info && info->size > 0) return std::to_string(info->size) + "pt";
+  }
+  switch (settings.fontSize) {
+    case CrossPointSettings::SMALL:
+      return tr(STR_SMALL);
+    case CrossPointSettings::LARGE:
+      return tr(STR_LARGE);
+    case CrossPointSettings::EXTRA_LARGE:
+      return tr(STR_X_LARGE);
+    case CrossPointSettings::MEDIUM:
+    default:
+      return tr(STR_MEDIUM);
+  }
+}
+
 }  // namespace
 
 void ReaderTestViewActivity::onEnter() {
   Activity::onEnter();
   vertical = initialVertical >= 0 ? initialVertical != 0 : SETTINGS.writingMode == CrossPointSettings::WM_VERTICAL;
   samplePage = 0;
+  adjustMode = AdjustMode::None;
+  dirtyDirectionFields = 0;
+  confirmLongPressHandled = false;
   // SettingsActivity opens this screen with Confirm. Do not treat that
-  // button release as a request to enter ruby adjustment.
+  // button release as a request to enter live adjustment.
   ignoreOpeningConfirmRelease = true;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::advanceAdjustMode() {
+  const auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const bool canEditFontSize = FontManager::getInstance().getSelectedIndex() < 0;
+  AdjustMode next = adjustMode;
+  for (int step = 0; step < 7; ++step) {
+    switch (next) {
+      case AdjustMode::None:
+      case AdjustMode::RubyOffset:
+        next = AdjustMode::LineSpacing;
+        break;
+      case AdjustMode::LineSpacing:
+        next = AdjustMode::CharSpacing;
+        break;
+      case AdjustMode::CharSpacing:
+        next = AdjustMode::ExtraSpacing;
+        break;
+      case AdjustMode::ExtraSpacing:
+        next = AdjustMode::FontSize;
+        break;
+      case AdjustMode::FontSize:
+        next = AdjustMode::ScreenMargin;
+        break;
+      case AdjustMode::ScreenMargin:
+        next = AdjustMode::RubyEnabled;
+        break;
+      case AdjustMode::RubyEnabled:
+        next = AdjustMode::RubyOffset;
+        break;
+    }
+    if (next == AdjustMode::CharSpacing && !vertical) continue;
+    if (next == AdjustMode::ExtraSpacing && vertical) continue;
+    if (next == AdjustMode::FontSize && !canEditFontSize) continue;
+    if (next == AdjustMode::RubyOffset && !settings.rubyEnabled) continue;
+    break;
+  }
+  adjustMode = next;
   requestUpdate();
 }
 
@@ -211,35 +299,100 @@ void ReaderTestViewActivity::loop() {
     if (!mappedInput.isPressed(MappedInputManager::Button::Confirm)) ignoreOpeningConfirmRelease = false;
     return;
   }
-  if (rubyAdjustActive) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
-        mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      rubyAdjustActive = false;
-      persistRubyAdjust();
-      rubyAdjustChanged = false;
+
+  const uint8_t pageCount = vertical ? 3 : 4;
+  if (adjustMode != AdjustMode::None) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      persistPendingChanges();
+      adjustMode = AdjustMode::None;
+      confirmLongPressHandled = false;
       requestUpdate();
       return;
     }
-    if (mappedInput.wasPressed(MappedInputManager::Button::Left)) adjustRubyOffset(true, -1);
-    if (mappedInput.wasPressed(MappedInputManager::Button::Right)) adjustRubyOffset(true, 1);
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up)) adjustRubyOffset(false, -1);
-    if (mappedInput.wasPressed(MappedInputManager::Button::Down)) adjustRubyOffset(false, 1);
+
+    if (adjustMode == AdjustMode::RubyOffset && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+        !confirmLongPressHandled && mappedInput.getHeldTime() >= 600) {
+      confirmLongPressHandled = true;
+      resetRubyOffset();
+      return;
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      if (confirmLongPressHandled) {
+        confirmLongPressHandled = false;
+      } else {
+        advanceAdjustMode();
+      }
+      return;
+    }
+
+    switch (adjustMode) {
+      case AdjustMode::LineSpacing:
+        buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { adjustLineSpacing(-5); });
+        buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { adjustLineSpacing(5); });
+        break;
+      case AdjustMode::CharSpacing:
+        if (mappedInput.wasPressed(MappedInputManager::Button::Left)) adjustCharSpacing(-1);
+        if (mappedInput.wasPressed(MappedInputManager::Button::Right)) adjustCharSpacing(1);
+        break;
+      case AdjustMode::ExtraSpacing:
+        if (mappedInput.wasPressed(MappedInputManager::Button::Left)) adjustExtraSpacing(-1);
+        if (mappedInput.wasPressed(MappedInputManager::Button::Right)) adjustExtraSpacing(1);
+        break;
+      case AdjustMode::FontSize:
+        if (mappedInput.wasPressed(MappedInputManager::Button::Left)) adjustFontSize(-1);
+        if (mappedInput.wasPressed(MappedInputManager::Button::Right)) adjustFontSize(1);
+        break;
+      case AdjustMode::ScreenMargin:
+        if (mappedInput.wasPressed(MappedInputManager::Button::Left)) adjustScreenMargin(-1);
+        if (mappedInput.wasPressed(MappedInputManager::Button::Right)) adjustScreenMargin(1);
+        break;
+      case AdjustMode::RubyEnabled:
+        if (mappedInput.wasPressed(MappedInputManager::Button::Left)) setRubyEnabled(false);
+        if (mappedInput.wasPressed(MappedInputManager::Button::Right)) setRubyEnabled(true);
+        break;
+      case AdjustMode::RubyOffset:
+        buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left},
+                                             [this] { adjustRubyOffset(true, -1); });
+        buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right},
+                                             [this] { adjustRubyOffset(true, 1); });
+        buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this] { adjustRubyOffset(false, -1); });
+        buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
+                                             [this] { adjustRubyOffset(false, 1); });
+        return;
+      case AdjustMode::None:
+        break;
+    }
+
+    // In single-axis adjustment modes, Up/Down keep flipping sample pages so
+    // the user can inspect wrapping and kinsoku live without leaving tuning.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
+      samplePage = (samplePage + pageCount - 1) % pageCount;
+      requestUpdate();
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+      samplePage = (samplePage + 1) % pageCount;
+      requestUpdate();
+    }
     return;
   }
+
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    persistPendingChanges();
     finish();
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Left) && vertical) {
+    persistPendingChanges();
     vertical = false;
     requestUpdate();
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Right) && !vertical) {
+    persistPendingChanges();
     vertical = true;
     if (samplePage == 3) samplePage = 0;
     requestUpdate();
   }
-  const uint8_t pageCount = vertical ? 3 : 4;
   if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
     samplePage = (samplePage + pageCount - 1) % pageCount;
     requestUpdate();
@@ -249,14 +402,17 @@ void ReaderTestViewActivity::loop() {
     requestUpdate();
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    rubyAdjustActive = true;
-    rubyAdjustChanged = false;
+    adjustMode = AdjustMode::LineSpacing;
+    confirmLongPressHandled = false;
     requestUpdate();
   }
 }
 
-void ReaderTestViewActivity::persistRubyAdjust() {
-  if (!rubyAdjustChanged) return;
+void ReaderTestViewActivity::persistPendingChanges() {
+  if (dirtyDirectionFields == 0) return;
+  const uint16_t fieldsToSave = dirtyDirectionFields;
+  dirtyDirectionFields = 0;
+
   if (bookFingerprint == 0) {
     SETTINGS.saveToFile();
     return;
@@ -270,14 +426,86 @@ void ReaderTestViewActivity::persistRubyAdjust() {
   const auto current = BookReaderSettings::captureAll(SETTINGS);
   auto& target = vertical ? value.vertical : value.horizontal;
   const auto& source = vertical ? current.vertical : current.horizontal;
-  target.values.rubyEnabled = source.values.rubyEnabled;
-  target.values.rubyOffsetX = source.values.rubyOffsetX;
-  target.values.rubyOffsetY = source.values.rubyOffsetY;
-  target.fields |= BookReaderSettings::DirectionRubyEnabled | BookReaderSettings::DirectionRubyOffsetX |
-                   BookReaderSettings::DirectionRubyOffsetY;
+  if (fieldsToSave & BookReaderSettings::DirectionFontSize) target.values.fontSize = source.values.fontSize;
+  if (fieldsToSave & BookReaderSettings::DirectionLineSpacing) target.values.lineSpacing = source.values.lineSpacing;
+  if (fieldsToSave & BookReaderSettings::DirectionCharSpacing) target.values.charSpacing = source.values.charSpacing;
+  if (fieldsToSave & BookReaderSettings::DirectionParagraphSpacing)
+    target.values.extraParagraphSpacing = source.values.extraParagraphSpacing;
+  if (fieldsToSave & BookReaderSettings::DirectionMargin) target.values.screenMargin = source.values.screenMargin;
+  if (fieldsToSave & BookReaderSettings::DirectionRubyEnabled) target.values.rubyEnabled = source.values.rubyEnabled;
+  if (fieldsToSave & BookReaderSettings::DirectionRubyOffsetX) target.values.rubyOffsetX = source.values.rubyOffsetX;
+  if (fieldsToSave & BookReaderSettings::DirectionRubyOffsetY) target.values.rubyOffsetY = source.values.rubyOffsetY;
+  target.fields |= fieldsToSave;
   if (!BookReaderSettings::save(bookFingerprint, value)) {
-    LOG_ERR("BOOKSET", "Could not save ruby settings from test view");
+    LOG_ERR("BOOKSET", "Could not save settings from test view");
   }
+}
+
+void ReaderTestViewActivity::adjustLineSpacing(const int delta) {
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const int next = std::clamp(static_cast<int>(settings.lineSpacing) + delta,
+                              static_cast<int>(CrossPointSettings::LINE_SPACING_MIN),
+                              static_cast<int>(CrossPointSettings::LINE_SPACING_MAX));
+  if (next == settings.lineSpacing) return;
+  settings.lineSpacing = static_cast<uint8_t>(next);
+  dirtyDirectionFields |= BookReaderSettings::DirectionLineSpacing;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::adjustCharSpacing(const int delta) {
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const size_t bestIdx = closestPresetIndex(kCharSpacingPresets, settings.charSpacing);
+  const int maxIdx = static_cast<int>(sizeof(kCharSpacingPresets) / sizeof(kCharSpacingPresets[0])) - 1;
+  const int nextIdx = std::clamp(static_cast<int>(bestIdx) + delta, 0, maxIdx);
+  const uint8_t nextVal = kCharSpacingPresets[nextIdx];
+  if (nextVal == settings.charSpacing) return;
+  settings.charSpacing = nextVal;
+  dirtyDirectionFields |= BookReaderSettings::DirectionCharSpacing;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::adjustExtraSpacing(const int delta) {
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const size_t bestIdx = closestPresetIndex(kExtraSpacingPresets, settings.extraParagraphSpacing);
+  const int maxIdx = static_cast<int>(sizeof(kExtraSpacingPresets) / sizeof(kExtraSpacingPresets[0])) - 1;
+  const int nextIdx = std::clamp(static_cast<int>(bestIdx) + delta, 0, maxIdx);
+  const uint8_t nextVal = kExtraSpacingPresets[nextIdx];
+  if (nextVal == settings.extraParagraphSpacing) return;
+  settings.extraParagraphSpacing = nextVal;
+  dirtyDirectionFields |= BookReaderSettings::DirectionParagraphSpacing;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::adjustFontSize(const int delta) {
+  if (FontManager::getInstance().getSelectedIndex() >= 0) return;
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const int maxSize = static_cast<int>(CrossPointSettings::FONT_SIZE_COUNT) - 1;
+  const int next = std::clamp(static_cast<int>(settings.fontSize) + delta, 0, maxSize);
+  if (next == settings.fontSize) return;
+  settings.fontSize = static_cast<uint8_t>(next);
+  dirtyDirectionFields |= BookReaderSettings::DirectionFontSize;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::adjustScreenMargin(const int delta) {
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const size_t bestIdx = closestPresetIndex(kMarginPresets, settings.screenMargin);
+  const int maxIdx = static_cast<int>(sizeof(kMarginPresets) / sizeof(kMarginPresets[0])) - 1;
+  const int nextIdx = std::clamp(static_cast<int>(bestIdx) + delta, 0, maxIdx);
+  const uint8_t nextVal = kMarginPresets[nextIdx];
+  if (nextVal == settings.screenMargin) return;
+  settings.screenMargin = nextVal;
+  dirtyDirectionFields |= BookReaderSettings::DirectionMargin;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::setRubyEnabled(const bool enabled) {
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  const uint8_t next = enabled ? 1 : 0;
+  if (next == settings.rubyEnabled) return;
+  settings.rubyEnabled = next;
+  dirtyDirectionFields |= BookReaderSettings::DirectionRubyEnabled;
+  requestUpdate();
 }
 
 void ReaderTestViewActivity::adjustRubyOffset(const bool xAxis, const int delta) {
@@ -286,7 +514,17 @@ void ReaderTestViewActivity::adjustRubyOffset(const bool xAxis, const int delta)
   const int next = std::clamp(static_cast<int>(target) + delta, 0, 80);
   if (next == target) return;
   target = static_cast<uint8_t>(next);
-  rubyAdjustChanged = true;
+  dirtyDirectionFields |=
+      xAxis ? BookReaderSettings::DirectionRubyOffsetX : BookReaderSettings::DirectionRubyOffsetY;
+  requestUpdate();
+}
+
+void ReaderTestViewActivity::resetRubyOffset() {
+  auto& settings = SETTINGS.getDirectionSettings(vertical);
+  if (settings.rubyOffsetX == 16 && settings.rubyOffsetY == 16) return;
+  settings.rubyOffsetX = 16;
+  settings.rubyOffsetY = 16;
+  dirtyDirectionFields |= BookReaderSettings::DirectionRubyOffsetX | BookReaderSettings::DirectionRubyOffsetY;
   requestUpdate();
 }
 
@@ -326,23 +564,90 @@ void ReaderTestViewActivity::render(RenderLock&&) {
       availableWidth -= sideHintGutter;
     }
   }
-  char headerValue[32] = {};
-  if (rubyAdjustActive) {
-    const auto& settings = SETTINGS.getDirectionSettings(vertical);
-    snprintf(headerValue, sizeof(headerValue), "X:%+d Y:%+d", rubyOffset(settings.rubyOffsetX),
-             rubyOffset(settings.rubyOffsetY));
-  }
-  if (!rubyAdjustActive) {
-    snprintf(headerValue, sizeof(headerValue), "%s %u/%u", vertical ? tr(STR_WM_VERTICAL) : tr(STR_WM_HORIZONTAL),
-             samplePage + 1, vertical ? 3 : 4);
+  const auto& direction = SETTINGS.getDirectionSettings(vertical);
+  const std::string sizeLabel = formatFontSizeShort(direction);
+  const char* charSpacingText = presetLabel(kCharSpacingPresets, direction.charSpacing);
+  const char* marginText = presetLabel(kMarginPresets, direction.screenMargin);
+  const char* extraSpacingText = presetLabel(kExtraSpacingPresets, direction.extraParagraphSpacing);
+  char headerValue[48] = {};
+  switch (adjustMode) {
+    case AdjustMode::None:
+      snprintf(headerValue, sizeof(headerValue), "%s %u/%u", vertical ? tr(STR_WM_VERTICAL) : tr(STR_WM_HORIZONTAL),
+               samplePage + 1, vertical ? 3 : 4);
+      break;
+    case AdjustMode::LineSpacing:
+      snprintf(headerValue, sizeof(headerValue), "%s %u%%", tr(STR_LINE_SPACING), direction.lineSpacing);
+      break;
+    case AdjustMode::CharSpacing:
+      snprintf(headerValue, sizeof(headerValue), "%s %s", tr(STR_CHAR_SPACING), charSpacingText);
+      break;
+    case AdjustMode::ExtraSpacing:
+      snprintf(headerValue, sizeof(headerValue), "%s %s", tr(STR_EXTRA_SPACING), extraSpacingText);
+      break;
+    case AdjustMode::FontSize:
+      snprintf(headerValue, sizeof(headerValue), "%s %s", tr(STR_FONT_SIZE), sizeLabel.c_str());
+      break;
+    case AdjustMode::ScreenMargin:
+      snprintf(headerValue, sizeof(headerValue), "%s %s", tr(STR_SCREEN_MARGIN), marginText);
+      break;
+    case AdjustMode::RubyEnabled:
+      snprintf(headerValue, sizeof(headerValue), "%s %s", tr(STR_RUBY_ENABLED),
+               direction.rubyEnabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+      break;
+    case AdjustMode::RubyOffset:
+      snprintf(headerValue, sizeof(headerValue), "%s X:%+d Y:%+d", tr(STR_RUBY_OFFSET),
+               rubyOffset(direction.rubyOffsetX), rubyOffset(direction.rubyOffsetY));
+      break;
   }
   GUI.drawHeader(renderer, Rect{contentX, contentY + metrics.topPadding, availableWidth, metrics.headerHeight},
                  tr(STR_READER_TEST_VIEW), headerValue);
 
-  const auto& direction = SETTINGS.getDirectionSettings(vertical);
+  // Compact settings summary bar directly beneath the header so all current
+  // values fit on one line even in narrow portrait mode without truncation.
+  const int summaryY = contentY + metrics.topPadding + metrics.headerHeight + 2;
+  const int summaryLineH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int summaryHeight = summaryLineH + 6;
+  char summaryBuf[128] = {};
+  const int rx = rubyOffset(direction.rubyOffsetX);
+  const int ry = rubyOffset(direction.rubyOffsetY);
+  const bool isJa = I18N.getLanguage() == Language::JAPANESE;
+  const char* sizeTag = isJa ? "文字" : "Sz";
+  const char* lineTag = isJa ? "行" : "L";
+  const char* charTag = isJa ? "字" : "C";
+  const char* paraTag = isJa ? "段" : "P";
+  const char* marginTag = isJa ? "余" : "M";
+  const char* rubyTag = isJa ? "ルビ" : "R";
+  if (adjustMode == AdjustMode::RubyOffset && (rx != 0 || ry != 0)) {
+    snprintf(summaryBuf, sizeof(summaryBuf), "%s:%s %s:%u%% %s:%+d,%+d [%s]", sizeTag, sizeLabel.c_str(), lineTag,
+             direction.lineSpacing, rubyTag, rx, ry, isJa ? "次へ長押:0" : "Hold Next:0");
+  } else if (vertical) {
+    if (direction.rubyEnabled && (rx != 0 || ry != 0)) {
+      snprintf(summaryBuf, sizeof(summaryBuf), "%s:%s %s:%u%% %s:%s %s:%s %s(%+d,%+d)", sizeTag, sizeLabel.c_str(),
+               lineTag, direction.lineSpacing, charTag, charSpacingText, marginTag, marginText, rubyTag, rx, ry);
+    } else {
+      snprintf(summaryBuf, sizeof(summaryBuf), "%s:%s %s:%u%% %s:%s %s:%s %s:%s", sizeTag, sizeLabel.c_str(), lineTag,
+               direction.lineSpacing, charTag, charSpacingText, marginTag, marginText, rubyTag,
+               direction.rubyEnabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+    }
+  } else {
+    if (direction.rubyEnabled && (rx != 0 || ry != 0)) {
+      snprintf(summaryBuf, sizeof(summaryBuf), "%s:%s %s:%u%% %s:%s %s:%s %s(%+d,%+d)", sizeTag, sizeLabel.c_str(),
+               lineTag, direction.lineSpacing, paraTag, extraSpacingText, marginTag, marginText, rubyTag, rx, ry);
+    } else {
+      snprintf(summaryBuf, sizeof(summaryBuf), "%s:%s %s:%u%% %s:%s %s:%s %s:%s", sizeTag, sizeLabel.c_str(), lineTag,
+               direction.lineSpacing, paraTag, extraSpacingText, marginTag, marginText, rubyTag,
+               direction.rubyEnabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+    }
+  }
+  const int summaryX = contentX + metrics.contentSidePadding;
+  const int summaryMaxW = std::max(0, availableWidth - metrics.contentSidePadding * 2);
+  const std::string truncatedSummary = renderer.truncatedText(SMALL_FONT_ID, summaryBuf, summaryMaxW);
+  renderer.drawText(SMALL_FONT_ID, summaryX, summaryY, truncatedSummary.c_str());
+  renderer.drawLine(summaryX, summaryY + summaryLineH + 2, summaryX + summaryMaxW, summaryY + summaryLineH + 2, true);
+
   // Apply screenMargin relative to the 10px default so changing margin in
   // settings visibly updates the preview area without encroaching on UI chrome.
-  const int baseTop = contentY + metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int baseTop = contentY + metrics.topPadding + metrics.headerHeight + summaryHeight + metrics.verticalSpacing;
   const int baseBottom =
       contentY + availableHeight -
       (layout.landscape ? metrics.verticalSpacing : metrics.buttonHintsHeight + metrics.verticalSpacing);
@@ -484,12 +789,29 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   };
   renderSampleBlocks();
 
-  const auto labels =
-      rubyAdjustActive
-          ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_DONE), tr(STR_RUBY_X_MINUS), tr(STR_RUBY_X_PLUS))
-          : mappedInput.mapLabels(tr(STR_BACK), tr(STR_RUBY_OFFSET), tr(STR_WM_HORIZONTAL), tr(STR_WM_VERTICAL));
+  MappedInputManager::Labels labels{};
+  switch (adjustMode) {
+    case AdjustMode::None:
+      labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_EDIT), tr(STR_WM_HORIZONTAL), tr(STR_WM_VERTICAL));
+      break;
+    case AdjustMode::LineSpacing:
+      labels = mappedInput.mapLabels(tr(STR_DONE), tr(STR_NEXT), "-5%", "+5%");
+      break;
+    case AdjustMode::CharSpacing:
+    case AdjustMode::ExtraSpacing:
+    case AdjustMode::FontSize:
+    case AdjustMode::ScreenMargin:
+      labels = mappedInput.mapLabels(tr(STR_DONE), tr(STR_NEXT), "-", "+");
+      break;
+    case AdjustMode::RubyEnabled:
+      labels = mappedInput.mapLabels(tr(STR_DONE), tr(STR_NEXT), tr(STR_STATE_OFF), tr(STR_STATE_ON));
+      break;
+    case AdjustMode::RubyOffset:
+      labels = mappedInput.mapLabels(tr(STR_DONE), tr(STR_NEXT), tr(STR_RUBY_X_MINUS), tr(STR_RUBY_X_PLUS));
+      break;
+  }
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  if (rubyAdjustActive) {
+  if (adjustMode == AdjustMode::RubyOffset) {
     GUI.drawSideButtonHints(renderer, tr(STR_RUBY_Y_MINUS), tr(STR_RUBY_Y_PLUS));
   } else {
     GUI.drawSideButtonHints(renderer, tr(STR_PREVIOUS), tr(STR_NEXT));
