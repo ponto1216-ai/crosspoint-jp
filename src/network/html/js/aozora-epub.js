@@ -132,19 +132,38 @@
     return 1;
   }
 
+  // 青空文庫のルビ読み文字列から入力者注（［＃...］）や校訂者補記の亀甲括弧・全角角括弧
+  // （例: `〔たし〕`, `〔くん〕じゆ`, `［やむ］`）を除去する。
+  function cleanRubyReading(reading) {
+    return reading
+      .replace(/［＃[^］]*］/g, '')
+      .replace(/〔([^〔〕]+)〕/g, '$1')
+      .replace(/［([^［］]+)］/g, '$1')
+      .trim();
+  }
+
+  function pushRubyNode(nodes, base, rawReading) {
+    var reading = cleanRubyReading(rawReading);
+    if (reading.length > 0) {
+      nodes.push({ type: 'ruby', base: base, reading: reading });
+    } else {
+      nodes.push({ type: 'text', content: base });
+    }
+  }
+
   function parseInline(text) {
     var nodes = [];
     var remaining = text;
     while (remaining.length > 0) {
       var explicitRubyMatch = remaining.match(/^｜([^《]+)《([^》]+)》/);
       if (explicitRubyMatch) {
-        nodes.push({ type: 'ruby', base: explicitRubyMatch[1], reading: explicitRubyMatch[2] });
+        pushRubyNode(nodes, explicitRubyMatch[1], explicitRubyMatch[2]);
         remaining = remaining.slice(explicitRubyMatch[0].length);
         continue;
       }
       var rubyMatch = remaining.match(/^([一-鿿㐀-䶿々〇ヶ]+)《([^》]+)》/);
       if (rubyMatch) {
-        nodes.push({ type: 'ruby', base: rubyMatch[1], reading: rubyMatch[2] });
+        pushRubyNode(nodes, rubyMatch[1], rubyMatch[2]);
         remaining = remaining.slice(rubyMatch[0].length);
         continue;
       }

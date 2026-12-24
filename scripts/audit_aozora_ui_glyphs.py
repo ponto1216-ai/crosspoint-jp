@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = (ROOT / "lib/GfxRenderer/cjk_ui_font_21.h").read_text(encoding="utf-8")
 GLYPHS = {int(x, 16) for x in re.findall(r"0x([0-9A-F]{4})", HEADER.split("CJK_UI_GLYPH_WIDTHS", 1)[0])}
 KANA = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん"
-BASE = "https://aozora-epub-api.vercel.app/api/works"
+BASE = "https://aozora-epub-api-phi.vercel.app/api/works"
 missing, seen = Counter(), 0
 for kana in KANA:
     offset = 0
