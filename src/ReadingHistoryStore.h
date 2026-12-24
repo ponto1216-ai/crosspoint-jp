@@ -93,7 +93,8 @@ class ReadingHistoryStore {
   // readers and is periodically committed while the reader remains active.
   void beginSession(const std::string& path, const std::string& title, const std::string& author, uint64_t bookId = 0);
   void noteInteraction();
-  void tick();
+  bool needsPeriodicSave() const;
+  void tick(bool allowSave = true);
   bool endSession();
   // Commit pending elapsed time without ending an active session. A failed
   // save keeps dirty state and the previously committed updatedAt for retry.

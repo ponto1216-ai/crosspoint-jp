@@ -19,7 +19,7 @@ def replace_once(name, old, new):
 replace_once("HalStorage.h", "class StorageLock; // private class, used internally",
              "class StorageLock { public: StorageLock() = default; ~StorageLock() = default; }; // host SD is synchronous")
 replace_once("HalGPIO.h", "  bool wasAnyPressed() const;",
-             "  bool wasAnyPressed() const;\n  bool rawInputActive() { return wasAnyPressed(); }")
+             "  bool wasAnyPressed() const;\n  bool isDebouncePending() const { return false; }\n  bool rawInputActive() { return wasAnyPressed(); }")
 replace_once("HalPowerManager.h", "  uint16_t getBatteryPercentage() const;",
              """  uint16_t getBatteryPercentage() const;
   struct GaugeDiagnostics {

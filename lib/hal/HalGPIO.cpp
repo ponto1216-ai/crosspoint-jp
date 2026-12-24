@@ -269,6 +269,12 @@ bool HalGPIO::pollIdleInput() {
       return true;
     }
   }
+  // Abort idle prefetch as soon as a raw press/release enters the debounce
+  // window. Do not set deferInputUpdate here: no committed edge exists yet,
+  // so the next normal loop() must run update() immediately to finish debouncing.
+  if (inputMgr.isDebouncePending() || rawInputActive()) {
+    return true;
+  }
   return false;
 }
 #endif
@@ -284,6 +290,8 @@ bool HalGPIO::wasAnyPressed() const { return inputMgr.wasAnyPressed(); }
 bool HalGPIO::wasReleased(uint8_t buttonIndex) const { return inputMgr.wasReleased(buttonIndex); }
 
 bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
+
+bool HalGPIO::isDebouncePending() const { return inputMgr.isDebouncePending(); }
 
 bool HalGPIO::rawInputActive() {
   if (inputMgr.isPowerButtonPhysicallyPressed()) return true;

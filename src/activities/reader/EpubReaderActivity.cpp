@@ -551,8 +551,10 @@ bool EpubReaderActivity::saveGlobalTextAntiAliasing() {
 void EpubReaderActivity::loop() {
   rememberBookOnceRendered();
   if (CacheGenerationControls::consumeCancellationRelease(mappedInput)) return;
+  const bool inputBusy =
+      mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || gpio.isDebouncePending() || gpio.rawInputActive();
 #if defined(IDLE_CHAPTER_BUILD)
-  if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) {
+  if (inputBusy) {
     chapterLastInput = millis();
     // Never stall GPIO polling on a press edge: waiting for a full refresh can
     // turn a short press into a measured long press. If rendering owns the
@@ -565,9 +567,16 @@ void EpubReaderActivity::loop() {
   }
 #endif
 #if defined(IDLE_IMAGE_PREFETCH_TEST)
-  if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) idleLastInput = millis();
+  if (inputBusy) idleLastInput = millis();
 #endif
-  READING_HISTORY.tick();
+  if (!inputBusy && !RenderLock::peek() && READING_HISTORY.needsPeriodicSave()) {
+    // Run periodic SD history saves at normal CPU speed instead of 10 MHz so
+    // the write does not stall button polling for hundreds of milliseconds.
+    HalPowerManager::Lock powerLock;
+    READING_HISTORY.tick(true);
+  } else {
+    READING_HISTORY.tick(false);
+  }
   if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) READING_HISTORY.noteInteraction();
   if (!epub) {
     // Should never happen
@@ -1717,6 +1726,7 @@ void EpubReaderActivity::prefetchIdleChapter() {
   if (!ready || millis() - ready < 1500 || millis() - chapterLastInput < 1500 || automaticPageTurnActive ||
       rubyAdjustActive || SETTINGS.tiltPageTurn)
     return;
+  if (gpio.isDebouncePending() || gpio.rawInputActive()) return;
   for (uint8_t b = 0; b <= HalGPIO::BTN_POWER; ++b)
     if (gpio.isPressed(b)) return;
   RenderLock lock(RenderLock::TryLock::Now);
@@ -2356,6 +2366,7 @@ void EpubReaderActivity::prefetchIdleImage() {
   if (!ready || millis() - ready < 1000 || millis() - idleLastInput < 1000 || automaticPageTurnActive ||
       rubyAdjustActive || SETTINGS.tiltPageTurn)
     return;
+  if (gpio.isDebouncePending() || gpio.rawInputActive()) return;
   for (uint8_t b = 0; b <= HalGPIO::BTN_POWER; ++b)
     if (gpio.isPressed(b)) return;
   RenderLock lock(RenderLock::TryLock::Now);

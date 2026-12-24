@@ -327,7 +327,11 @@ void ReadingHistoryStore::addSeconds(const uint32_t seconds) {
   dirty = true;
 }
 
-void ReadingHistoryStore::tick() {
+bool ReadingHistoryStore::needsPeriodicSave() const {
+  return !activePath.empty() && dirty && (millis() - lastSaveMs >= SAVE_INTERVAL_MS);
+}
+
+void ReadingHistoryStore::tick(const bool allowSave) {
   if (activePath.empty()) return;
   const unsigned long now = millis();
   const unsigned long elapsed = now - lastTickMs;
@@ -339,7 +343,7 @@ void ReadingHistoryStore::tick() {
       pendingMilliseconds %= 1000;
     }
   }
-  if (dirty && now - lastSaveMs >= SAVE_INTERVAL_MS) {
+  if (allowSave && dirty && now - lastSaveMs >= SAVE_INTERVAL_MS) {
     saveToFile();
     lastSaveMs = now;
   }

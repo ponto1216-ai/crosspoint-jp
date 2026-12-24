@@ -3,6 +3,7 @@
 #include <FontCacheManager.h>
 #include <FontManager.h>
 #include <GfxRenderer.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Serialization.h>
@@ -105,7 +106,14 @@ void TxtReaderActivity::onExit() {
 
 void TxtReaderActivity::loop() {
   rememberBookOnceRendered();
-  READING_HISTORY.tick();
+  const bool inputBusy =
+      mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || gpio.isDebouncePending() || gpio.rawInputActive();
+  if (!inputBusy && !RenderLock::peek() && READING_HISTORY.needsPeriodicSave()) {
+    HalPowerManager::Lock powerLock;
+    READING_HISTORY.tick(true);
+  } else {
+    READING_HISTORY.tick(false);
+  }
   if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) READING_HISTORY.noteInteraction();
   // Long press BACK (1s+) goes to file selection
   if (mappedInput.isPressed(MappedInputManager::Button::Back) && mappedInput.getHeldTime() >= ReaderUtils::GO_HOME_MS) {
