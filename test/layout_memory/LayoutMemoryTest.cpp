@@ -862,8 +862,7 @@ int main() {
         });
       }
       assert(!split3.layoutFailed() && blocks.size() == 2);
-      assert(blocks[0]->getWords().size() == 8 && blocks[0]->getWords()[5] == "結" &&
-             blocks[0]->getWords()[7] == "式");
+      assert(blocks[0]->getWords().size() == 8 && blocks[0]->getWords()[5] == "結" && blocks[0]->getWords()[7] == "式");
       assert(blocks[0]->getRubyTexts()[5] == "バインディ");
       assert(blocks[1]->getWords().front() == "典" && blocks[1]->getRubyTexts().front() == "ング");
 

@@ -642,8 +642,7 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
       }
     } else {
       const int wordX = wordXpos[i] + x;
-      const int baselineOffset = lineAscender -
-                                 renderer.getFontAscenderSize(bodyWordFontId);
+      const int baselineOffset = lineAscender - renderer.getFontAscenderSize(bodyWordFontId);
       renderer.drawText(wordFontId, wordX, y + scriptOffset + baselineOffset, words[i].c_str(), true, glyphStyle);
       // 横書きルビ描画
       if (rubyFontId != 0 && i < rubyTexts.size() && !rubyTexts[i].empty() && !isRubyContinuation(rubyTexts[i])) {
@@ -653,11 +652,9 @@ void TextBlock::render(GfxRenderer& renderer, const int fontId, const int x, con
         }
 
         // Center over the complete <ruby> base, not only its first CJK token.
-        const int lastBaseAdvance =
-            renderer.getTextAdvanceX(!wordFontIds.empty() && wordFontIds[rubyBaseEnd] != 0
-                                         ? wordFontIds[rubyBaseEnd]
-                                         : effectiveFontId,
-                                     words[rubyBaseEnd].c_str(), wordStyles[rubyBaseEnd]);
+        const int lastBaseAdvance = renderer.getTextAdvanceX(
+            !wordFontIds.empty() && wordFontIds[rubyBaseEnd] != 0 ? wordFontIds[rubyBaseEnd] : effectiveFontId,
+            words[rubyBaseEnd].c_str(), wordStyles[rubyBaseEnd]);
         const int baseWidth = wordXpos[rubyBaseEnd] - wordXpos[i] + lastBaseAdvance;
         const int rubyWidth = renderer.getTextAdvanceX(rubyFontId, rubyTexts[i].c_str(), EpdFontFamily::REGULAR);
         const int viewportRight = viewportLeft + viewportWidth;

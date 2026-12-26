@@ -443,9 +443,9 @@ void ReaderTestViewActivity::persistPendingChanges() {
 
 void ReaderTestViewActivity::adjustLineSpacing(const int delta) {
   auto& settings = SETTINGS.getDirectionSettings(vertical);
-  const int next = std::clamp(static_cast<int>(settings.lineSpacing) + delta,
-                              static_cast<int>(CrossPointSettings::LINE_SPACING_MIN),
-                              static_cast<int>(CrossPointSettings::LINE_SPACING_MAX));
+  const int next =
+      std::clamp(static_cast<int>(settings.lineSpacing) + delta, static_cast<int>(CrossPointSettings::LINE_SPACING_MIN),
+                 static_cast<int>(CrossPointSettings::LINE_SPACING_MAX));
   if (next == settings.lineSpacing) return;
   settings.lineSpacing = static_cast<uint8_t>(next);
   dirtyDirectionFields |= BookReaderSettings::DirectionLineSpacing;
@@ -514,8 +514,7 @@ void ReaderTestViewActivity::adjustRubyOffset(const bool xAxis, const int delta)
   const int next = std::clamp(static_cast<int>(target) + delta, 0, 80);
   if (next == target) return;
   target = static_cast<uint8_t>(next);
-  dirtyDirectionFields |=
-      xAxis ? BookReaderSettings::DirectionRubyOffsetX : BookReaderSettings::DirectionRubyOffsetY;
+  dirtyDirectionFields |= xAxis ? BookReaderSettings::DirectionRubyOffsetX : BookReaderSettings::DirectionRubyOffsetY;
   requestUpdate();
 }
 
@@ -657,8 +656,7 @@ void ReaderTestViewActivity::render(RenderLock&&) {
   const int marginDelta = std::clamp(static_cast<int>(direction.screenMargin), 0, 40) - 10;
   const int maxHorizontalInset = std::max(0, (baseWidth - 120) / 2);
   const int maxVerticalInset = std::max(0, (baseHeight - 120) / 2);
-  const int horizontalDelta =
-      std::clamp(marginDelta, -std::max(0, metrics.contentSidePadding - 4), maxHorizontalInset);
+  const int horizontalDelta = std::clamp(marginDelta, -std::max(0, metrics.contentSidePadding - 4), maxHorizontalInset);
   const int verticalDelta = std::clamp(marginDelta, -std::max(0, metrics.verticalSpacing - 2), maxVerticalInset);
   const int top = baseTop + verticalDelta;
   const int bottom = baseBottom - verticalDelta;

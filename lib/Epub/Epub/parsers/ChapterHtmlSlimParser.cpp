@@ -349,7 +349,8 @@ void ChapterHtmlSlimParser::noteEmptyBlockBreak() {
 
 bool ChapterHtmlSlimParser::addExplicitBlankLine() {
   if (!currentTextBlock ||
-      (!epub->isPlainText() && consecutiveExplicitBlankLines >= MAX_CONSECUTIVE_EXPLICIT_BLANK_LINES)) return false;
+      (!epub->isPlainText() && consecutiveExplicitBlankLines >= MAX_CONSECUTIVE_EXPLICIT_BLANK_LINES))
+    return false;
 
   // ParsedText discards empty words. A zero-width space keeps one invisible
   // layout line in the cache while occupying no visible text width.
@@ -1037,9 +1038,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     // visual gap before the body column (and its right-side ruby) starts.
                     const int imageColumnGutter =
                         TextBlock::rubyFontId != 0
-                            ? std::max(columnSpacing,
-                                       TextBlock::getVerticalRubyRightOverflow(self->renderer, self->fontId,
-                                                                               columnWidth))
+                            ? std::max(columnSpacing, TextBlock::getVerticalRubyRightOverflow(
+                                                          self->renderer, self->fontId, columnWidth))
                             : columnSpacing;
                     self->currentPageNextX = xPos - imageColumnGutter - columnWidth - 2;
                   }
@@ -1562,8 +1562,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         const int blockFontId = blockStyle.fontId != 0 ? blockStyle.fontId : self->fontId;
         const int parentFontId = self->effectiveInlineFontId != 0 ? self->effectiveInlineFontId : blockFontId;
         const float parentEm = static_cast<float>(self->renderer.getFontAscenderSize(parentFontId));
-        const float targetEm = parentEm * std::clamp(cssFontScale(cssStyle.fontSize, parentEm),
-                                                     MIN_CSS_FONT_SCALE, MAX_CSS_FONT_SCALE);
+        const float targetEm =
+            parentEm * std::clamp(cssFontScale(cssStyle.fontSize, parentEm), MIN_CSS_FONT_SCALE, MAX_CSS_FONT_SCALE);
         int closestFontId = blockFontId;
         float closestDistance =
             std::abs(static_cast<float>(self->renderer.getFontAscenderSize(blockFontId)) - targetEm);
@@ -2286,8 +2286,8 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
   }
   const auto* text = pageLine->getBlock().get();
   const int effectiveFontId = (text->getBlockStyle().fontId != 0) ? text->getBlockStyle().fontId : fontId;
-  const int lineHeight = text->maxFontLineHeight(renderer, effectiveFontId) * lineCompression *
-                         text->getBlockStyle().lineHeightMultiplier;
+  const int lineHeight =
+      text->maxFontLineHeight(renderer, effectiveFontId) * lineCompression * text->getBlockStyle().lineHeightMultiplier;
 
   if (verticalMode) {
     // Vertical mode: columns placed right-to-left
@@ -2548,8 +2548,7 @@ void ChapterHtmlSlimParser::flushTableAsGrid() {
       textBytes += row.cells[col].text.size();
     }
     // Each UTF-8 byte can become a separate line with vector and string overhead.
-    if (textBytes > (SIZE_MAX - 4096) / 48 ||
-        !LayoutMemory::admit(textBytes * 48 + 4096, "table row wrapping")) {
+    if (textBytes > (SIZE_MAX - 4096) / 48 || !LayoutMemory::admit(textBytes * 48 + 4096, "table row wrapping")) {
       lowMemoryAbortRequested = true;
       return;
     }
@@ -2598,10 +2597,10 @@ void ChapterHtmlSlimParser::flushTableAsGrid() {
         }
       }
       const int16_t rowHeight = static_cast<int16_t>(count * lineH + descenderExtra + CELL_PADDING * 2);
-      auto block = std::unique_ptr<TableRowBlock>(new (std::nothrow) TableRowBlock(
-          std::move(segmentLines), headers, layout, rowHeight,
-          (rowIdx == 0 && offset == 0) || currentPage->elements.empty(),
-          rowIdx == numRows - 1 && offset + count == maxLinesInRow));
+      auto block = std::unique_ptr<TableRowBlock>(
+          new (std::nothrow) TableRowBlock(std::move(segmentLines), headers, layout, rowHeight,
+                                           (rowIdx == 0 && offset == 0) || currentPage->elements.empty(),
+                                           rowIdx == numRows - 1 && offset + count == maxLinesInRow));
       if (!block) {
         lowMemoryAbortRequested = true;
         return;
@@ -2637,8 +2636,8 @@ void ChapterHtmlSlimParser::makePages() {
   const uint16_t effectiveWidth =
       (horizontalInset < viewportWidth) ? static_cast<uint16_t>(viewportWidth - horizontalInset) : viewportWidth;
   const int layoutFontId = (blockStyle.fontId != 0) ? blockStyle.fontId : fontId;
-  const int lineHeight = currentTextBlock->maxFontLineHeight(renderer, layoutFontId) * lineCompression *
-                         blockStyle.lineHeightMultiplier;
+  const int lineHeight =
+      currentTextBlock->maxFontLineHeight(renderer, layoutFontId) * lineCompression * blockStyle.lineHeightMultiplier;
 
   const auto discardExplicitBlankLine = [&]() {
     if (verticalMode) {

@@ -3,8 +3,8 @@
 #include <EpdFontFamily.h>
 #include <VerticalTextUtils.h>
 
-#include <deque>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>

@@ -96,8 +96,8 @@ void FontSelectionActivity::navigateBy(const int delta) {
   if (fonts_.empty()) return;
   RenderLock lock(*this);
   const int count = static_cast<int>(fonts_.size());
-  selectedIndex_ =
-      delta > 0 ? ButtonNavigator::nextIndex(selectedIndex_, count) : ButtonNavigator::previousIndex(selectedIndex_, count);
+  selectedIndex_ = delta > 0 ? ButtonNavigator::nextIndex(selectedIndex_, count)
+                             : ButtonNavigator::previousIndex(selectedIndex_, count);
 
   const auto& entry = fonts_[selectedIndex_];
   bool readyImmediately = entry.isBuiltin;
@@ -266,9 +266,8 @@ void FontSelectionActivity::drawSpecimen(const int x, const int y, const int wid
   }
 
   const char* const* samples = japanese ? kJapaneseSamples : kEnglishSamples;
-  const size_t sampleCount =
-      japanese ? (sizeof(kJapaneseSamples) / sizeof(kJapaneseSamples[0]))
-               : (sizeof(kEnglishSamples) / sizeof(kEnglishSamples[0]));
+  const size_t sampleCount = japanese ? (sizeof(kJapaneseSamples) / sizeof(kJapaneseSamples[0]))
+                                      : (sizeof(kEnglishSamples) / sizeof(kEnglishSamples[0]));
   const int lineHeight = std::max(1, renderer.getLineHeight(registration.id)) + 4;
   const int bottom = y + height - labelHeight - 4;
   int lineY = sampleTop;

@@ -374,8 +374,8 @@ void ParsedText::prewarmInlineFonts(const GfxRenderer& renderer, int blockFontId
     for (size_t j = i; j < wordFontIds.size(); ++j) {
       if (wordFontIds[j] != id || text.size() + words[j].size() > MAX_SD_FONT_PREWARM_TEXT_BYTES) continue;
       text += words[j];
-      styleMask |= static_cast<uint8_t>(1u << (static_cast<uint8_t>(wordStyles[j]) &
-                                               static_cast<uint8_t>(EpdFontFamily::BOLD_ITALIC)));
+      styleMask |= static_cast<uint8_t>(
+          1u << (static_cast<uint8_t>(wordStyles[j]) & static_cast<uint8_t>(EpdFontFamily::BOLD_ITALIC)));
     }
     if (!text.empty()) renderer.ensureSdCardFontReady(id, text.c_str(), styleMask);
   }
@@ -567,8 +567,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     size_t previousEnd = 0;
     int previousRightOverhang = 0;
     for (size_t start = 0; start < words.size(); ++start) {
-      if (start >= rubyTexts.size() || rubyTexts[start].empty() ||
-          TextBlock::isRubyContinuation(rubyTexts[start]))
+      if (start >= rubyTexts.size() || rubyTexts[start].empty() || TextBlock::isRubyContinuation(rubyTexts[start]))
         continue;
       size_t end = start + 1;
       while (end < words.size() && end < rubyTexts.size() && TextBlock::isRubyContinuation(rubyTexts[end])) ++end;
@@ -609,8 +608,8 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     lineBreakIndices = computeHyphenatedLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec,
                                                    wordIsCjkVec, rubySplits);
   } else {
-    lineBreakIndices = computeLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec,
-                                         wordIsCjkVec, rubySplits);
+    lineBreakIndices =
+        computeLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec, wordIsCjkVec, rubySplits);
   }
   if (layoutFailed_ || lineBreakIndices.empty()) return;
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
