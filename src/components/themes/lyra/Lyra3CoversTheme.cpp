@@ -128,9 +128,18 @@ void Lyra3CoversTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, con
           readingStatus == ReadingStatus::Reading || readingStatus == ReadingStatus::Finished;
       const bool hasBookmarkIcon = hasProgressData && bookProgress[i].hasBookmarks;
       const bool hasCacheStatusIcon = FsHelpers::hasEpubExtension(recentBooks[i].path);
-      const Epub::CacheGenerationStatus cacheStatus =
-          hasCacheStatusIcon ? Epub(recentBooks[i].path, "/.crosspoint").getCacheGenerationStatus()
-                             : Epub::CacheGenerationStatus::NotGenerated;
+      Epub::CacheGenerationStatus cacheStatus = Epub::CacheGenerationStatus::NotGenerated;
+      if (hasCacheStatusIcon) {
+        if (hasProgressData && bookProgress[i].cacheStatus != CachedBookStatus::Unknown) {
+          if (bookProgress[i].cacheStatus == CachedBookStatus::Complete) {
+            cacheStatus = Epub::CacheGenerationStatus::Complete;
+          } else if (bookProgress[i].cacheStatus == CachedBookStatus::Resumable) {
+            cacheStatus = Epub::CacheGenerationStatus::Resumable;
+          }
+        } else {
+          cacheStatus = Epub(recentBooks[i].path, "/.crosspoint").getCacheGenerationStatus();
+        }
+      }
       const bool hasStatusIcons = hasBookmarkIcon || hasReadingStatusIcon || hasCacheStatusIcon;
       const bool hasProgressBar = hasProgressData && bookProgress[i].hasPercent();
 

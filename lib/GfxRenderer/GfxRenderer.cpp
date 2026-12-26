@@ -3253,8 +3253,8 @@ bool GfxRenderer::copyRegionToBuffer(int x, int y, int width, int height, uint8_
     return false;
   }
 
-  uint8_t* frameBuffer = getFrameBuffer();
-  if (!frameBuffer) {
+  uint8_t* fb = getFrameBuffer();
+  if (!fb) {
     return false;
   }
 
@@ -3265,28 +3265,48 @@ bool GfxRenderer::copyRegionToBuffer(int x, int y, int width, int height, uint8_
     return false;
   }
 
-  memset(outBuffer, 0, outBufferSize);
+  int ax = 0, ay = 0, bx = 0, by = 0;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
+  const int phyXMin = std::min(ax, bx);
+  const int phyXMax = std::max(ax, bx);
+  const int phyYMin = std::min(ay, by);
+  const int phyYMax = std::max(ay, by);
+  if (phyXMin < 0 || phyXMax >= panelWidth || phyYMin < 0 || phyYMax >= panelHeight) {
+    return false;
+  }
 
-  size_t dstBitIndex = 0;
+  const int phyW = phyXMax - phyXMin + 1;
+  if ((phyXMin & 7) == 0 && (phyW & 7) == 0) {
+    const size_t rowBytes = static_cast<size_t>(phyW) >> 3;
+    const size_t xByteOffset = static_cast<size_t>(phyXMin) >> 3;
+    for (int py = phyYMin; py <= phyYMax; ++py) {
+      const size_t dstOff = static_cast<size_t>(py - phyYMin) * rowBytes;
+      const uint8_t* srcRow = fb + static_cast<size_t>(py) * panelWidthBytes + xByteOffset;
+      memcpy(outBuffer + dstOff, srcRow, rowBytes);
+    }
+    return true;
+  }
 
-  for (int yy = 0; yy < height; yy++) {
-    const int srcY = y + yy;
-
-    for (int xx = 0; xx < width; xx++) {
-      const int srcX = x + xx;
-
-      const size_t srcBitIndex =
-          static_cast<size_t>(srcY) * static_cast<size_t>(screenWidth) + static_cast<size_t>(srcX);
-
-      const bool bit = (frameBuffer[srcBitIndex / 8] & (0x80 >> (srcBitIndex % 8))) != 0;
-
-      if (bit) {
-        outBuffer[dstBitIndex / 8] |= (0x80 >> (dstBitIndex % 8));
-      } else {
-        outBuffer[dstBitIndex / 8] &= ~(0x80 >> (dstBitIndex % 8));
+  memset(outBuffer, 0, needed);
+  size_t dstByteIdx = 0;
+  uint8_t dstMask = 0x80;
+  for (int py = phyYMin; py <= phyYMax; ++py) {
+    const uint8_t* srcRow = fb + static_cast<size_t>(py) * panelWidthBytes;
+    size_t srcByteIdx = static_cast<size_t>(phyXMin) >> 3;
+    uint8_t srcMask = static_cast<uint8_t>(0x80u >> (phyXMin & 7));
+    for (int px = phyXMin; px <= phyXMax; ++px) {
+      if (srcRow[srcByteIdx] & srcMask) {
+        outBuffer[dstByteIdx] |= dstMask;
       }
-
-      dstBitIndex++;
+      if ((srcMask >>= 1) == 0) {
+        srcMask = 0x80;
+        ++srcByteIdx;
+      }
+      if ((dstMask >>= 1) == 0) {
+        dstMask = 0x80;
+        ++dstByteIdx;
+      }
     }
   }
 
@@ -3304,8 +3324,8 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
     return false;
   }
 
-  uint8_t* frameBuffer = getFrameBuffer();
-  if (!frameBuffer) {
+  uint8_t* fb = getFrameBuffer();
+  if (!fb) {
     return false;
   }
 
@@ -3316,26 +3336,49 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
     return false;
   }
 
-  size_t srcBitIndex = 0;
+  int ax = 0, ay = 0, bx = 0, by = 0;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
+  const int phyXMin = std::min(ax, bx);
+  const int phyXMax = std::max(ax, bx);
+  const int phyYMin = std::min(ay, by);
+  const int phyYMax = std::max(ay, by);
+  if (phyXMin < 0 || phyXMax >= panelWidth || phyYMin < 0 || phyYMax >= panelHeight) {
+    return false;
+  }
 
-  for (int yy = 0; yy < height; yy++) {
-    const int dstY = y + yy;
+  const int phyW = phyXMax - phyXMin + 1;
+  if ((phyXMin & 7) == 0 && (phyW & 7) == 0) {
+    const size_t rowBytes = static_cast<size_t>(phyW) >> 3;
+    const size_t xByteOffset = static_cast<size_t>(phyXMin) >> 3;
+    for (int py = phyYMin; py <= phyYMax; ++py) {
+      const size_t srcOff = static_cast<size_t>(py - phyYMin) * rowBytes;
+      uint8_t* dstRow = fb + static_cast<size_t>(py) * panelWidthBytes + xByteOffset;
+      memcpy(dstRow, inBuffer + srcOff, rowBytes);
+    }
+    return true;
+  }
 
-    for (int xx = 0; xx < width; xx++) {
-      const int dstX = x + xx;
-
-      const bool bit = (inBuffer[srcBitIndex / 8] & (0x80 >> (srcBitIndex % 8))) != 0;
-
-      const size_t dstBitIndex =
-          static_cast<size_t>(dstY) * static_cast<size_t>(screenWidth) + static_cast<size_t>(dstX);
-
-      if (bit) {
-        frameBuffer[dstBitIndex / 8] |= (0x80 >> (dstBitIndex % 8));
+  size_t srcByteIdx = 0;
+  uint8_t srcMask = 0x80;
+  for (int py = phyYMin; py <= phyYMax; ++py) {
+    uint8_t* dstRow = fb + static_cast<size_t>(py) * panelWidthBytes;
+    size_t dstByteIdx = static_cast<size_t>(phyXMin) >> 3;
+    uint8_t dstMask = static_cast<uint8_t>(0x80u >> (phyXMin & 7));
+    for (int px = phyXMin; px <= phyXMax; ++px) {
+      if (inBuffer[srcByteIdx] & srcMask) {
+        dstRow[dstByteIdx] |= dstMask;
       } else {
-        frameBuffer[dstBitIndex / 8] &= ~(0x80 >> (dstBitIndex % 8));
+        dstRow[dstByteIdx] &= static_cast<uint8_t>(~dstMask);
       }
-
-      srcBitIndex++;
+      if ((srcMask >>= 1) == 0) {
+        srcMask = 0x80;
+        ++srcByteIdx;
+      }
+      if ((dstMask >>= 1) == 0) {
+        dstMask = 0x80;
+        ++dstByteIdx;
+      }
     }
   }
 

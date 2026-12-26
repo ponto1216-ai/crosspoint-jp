@@ -33,12 +33,18 @@ class HomeActivity final : public Activity {
   int coverRectY = 0;
   int coverRectW = 0;
   int coverRectH = 0;
+  int storedCoverRectX = 0;
+  int storedCoverRectY = 0;
+  int storedCoverRectW = 0;
+  int storedCoverRectH = 0;
+  int storedCoverOrientation = -1;
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);
-  void loadRecentCovers(int coverHeight);
+  bool hasMissingRecentCovers(int coverHeight) const;
+  bool loadRecentCovers(int coverHeight);
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)

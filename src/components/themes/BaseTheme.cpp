@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <string>
 
 #include "I18n.h"
@@ -521,21 +523,29 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
   // When there's cover image, adapt width to image aspect ratio, keep height fixed at 400px
   const int baseHeight = rect.height;  // Fixed height (400px)
 
-  int bookWidth, bookX;
+  static std::string cachedClassicCoverPath;
+  static int cachedClassicBaseHeight = 0;
+  static int cachedClassicRectWidth = 0;
+  static int cachedClassicBookWidth = 0;
+
+  int bookWidth = std::min(baseHeight * 2 / 3, static_cast<int>(rect.width * 0.9f));
   bool hasCoverImage = false;
+  FsFile coverFile;
+  std::unique_ptr<Bitmap> coverBitmap;
 
   if (hasContinueReading && !recentBooks[0].coverBmpPath.empty()) {
-    // Try to get actual image dimensions from BMP header
     const std::string coverBmpPath =
         UITheme::getCoverThumbPath(recentBooks[0].coverBmpPath, BaseMetrics::values.homeCoverHeight);
-
-    FsFile file;
-    if (Storage.openFileForRead("HOME", coverBmpPath, file)) {
-      Bitmap bitmap(file);
-      if (bitmap.parseHeaders() == BmpReaderError::Ok) {
+    if (coverRendered && bufferRestored && cachedClassicCoverPath == coverBmpPath &&
+        cachedClassicBaseHeight == baseHeight && cachedClassicRectWidth == rect.width && cachedClassicBookWidth > 0) {
+      hasCoverImage = true;
+      bookWidth = cachedClassicBookWidth;
+    } else if (Storage.openFileForRead("HOME", coverBmpPath, coverFile)) {
+      coverBitmap.reset(new (std::nothrow) Bitmap(coverFile));
+      if (coverBitmap && coverBitmap->parseHeaders() == BmpReaderError::Ok) {
         hasCoverImage = true;
-        const int imgWidth = bitmap.getWidth();
-        const int imgHeight = bitmap.getHeight();
+        const int imgWidth = coverBitmap->getWidth();
+        const int imgHeight = coverBitmap->getHeight();
 
         // Calculate width based on aspect ratio, maintaining baseHeight
         if (imgWidth > 0 && imgHeight > 0) {
@@ -550,17 +560,18 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
         } else {
           bookWidth = rect.width / 2;  // Fallback
         }
+        cachedClassicCoverPath = coverBmpPath;
+        cachedClassicBaseHeight = baseHeight;
+        cachedClassicRectWidth = rect.width;
+        cachedClassicBookWidth = bookWidth;
+      } else {
+        coverBitmap.reset();
+        coverFile.close();
       }
     }
   }
 
-  if (!hasCoverImage) {
-    // No cover: use a stable book-like aspect ratio instead of stretching to
-    // half of the available landscape column.
-    bookWidth = std::min(baseHeight * 2 / 3, static_cast<int>(rect.width * 0.9f));
-  }
-
-  bookX = rect.x + (rect.width - bookWidth) / 2;
+  const int bookX = rect.x + (rect.width - bookWidth) / 2;
   const int bookY = rect.y;
   const int bookHeight = baseHeight;
   const auto drawCenteredInBook = [&renderer, bookX, bookWidth](const int fontId, const int y, const char* text,
@@ -580,38 +591,30 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
     // Draw cover image as background if available (inside the box)
     // Only load from SD on first render, then use stored buffer
 
-    if (hasContinueReading && !recentBooks[0].coverBmpPath.empty() && !coverRendered) {
-      const std::string coverBmpPath =
-          UITheme::getCoverThumbPath(recentBooks[0].coverBmpPath, BaseMetrics::values.homeCoverHeight);
+    if (hasContinueReading && hasCoverImage && !coverRendered && coverBitmap) {
+      LOG_DBG("THEME", "Rendering bmp");
 
-      // First time: load cover from SD and render
-      FsFile file;
-      if (Storage.openFileForRead("HOME", coverBmpPath, file)) {
-        Bitmap bitmap(file);
-        if (bitmap.parseHeaders() == BmpReaderError::Ok) {
-          LOG_DBG("THEME", "Rendering bmp");
+      // Draw the cover image (bookWidth and bookHeight already match image aspect ratio)
+      renderer.drawBitmap(*coverBitmap, bookX, bookY, bookWidth, bookHeight);
 
-          // Draw the cover image (bookWidth and bookHeight already match image aspect ratio)
-          renderer.drawBitmap(bitmap, bookX, bookY, bookWidth, bookHeight);
+      // Draw border around the card
+      renderer.drawRect(bookX, bookY, bookWidth, bookHeight);
 
-          // Draw border around the card
-          renderer.drawRect(bookX, bookY, bookWidth, bookHeight);
+      // No bookmark ribbon when cover is shown - it would just cover the art
 
-          // No bookmark ribbon when cover is shown - it would just cover the art
+      // Store the buffer with cover image for fast navigation
+      coverBufferStored = storeCoverBuffer();
+      coverRendered = coverBufferStored;  // Only consider it rendered if we successfully stored the buffer
 
-          // Store the buffer with cover image for fast navigation
-          coverBufferStored = storeCoverBuffer();
-          coverRendered = coverBufferStored;  // Only consider it rendered if we successfully stored the buffer
-
-          // First render: if selected, draw selection indicators now
-          if (bookSelected) {
-            LOG_DBG("THEME", "Drawing selection");
-            renderer.drawRect(bookX + 1, bookY + 1, bookWidth - 2, bookHeight - 2);
-            renderer.drawRect(bookX + 2, bookY + 2, bookWidth - 4, bookHeight - 4);
-          }
-        }
+      // First render: if selected, draw selection indicators now
+      if (bookSelected) {
+        LOG_DBG("THEME", "Drawing selection");
+        renderer.drawRect(bookX + 1, bookY + 1, bookWidth - 2, bookHeight - 2);
+        renderer.drawRect(bookX + 2, bookY + 2, bookWidth - 4, bookHeight - 4);
       }
     }
+    coverBitmap.reset();
+    if (coverFile) coverFile.close();
 
     if (!bufferRestored && !coverRendered) {
       // No cover image: draw border or fill, plus bookmark as visual flair
