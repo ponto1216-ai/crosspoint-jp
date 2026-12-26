@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 
+#include "ReadingStatusHelper.h"
 #include "TaskWatchdog.h"
 
 namespace {
@@ -802,6 +803,7 @@ bool WebDAVHandler::getOverwrite(WebServer& s) const {
 void WebDAVHandler::clearEpubCacheIfNeeded(const String& path) const {
   if (FsHelpers::hasEpubExtension(path)) {
     Epub(path.c_str(), "/.crosspoint").clearCache();
+    invalidateBookListStatusIndexEntry(path.c_str(), "/.crosspoint");
     LOG_DBG("DAV", "Cleared epub cache for: %s", path.c_str());
   }
 }

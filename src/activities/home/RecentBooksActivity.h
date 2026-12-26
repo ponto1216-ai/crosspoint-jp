@@ -36,7 +36,7 @@ class RecentBooksActivity final : public Activity {
   std::vector<ReadingStatus> bookStatuses;
   std::vector<Epub::CacheGenerationStatus> bookCacheStatuses;
   std::vector<bool> bookDetailsLoaded;
-  std::vector<BookListStatusEntry> bookListStatusIndex;
+  std::vector<std::string> readingStatusCacheEntries;
 
   // Data loading
   void loadRecentBooks();

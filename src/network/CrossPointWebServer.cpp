@@ -25,6 +25,7 @@
 
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
+#include "ReadingStatusHelper.h"
 #include "SdCardFontGlobals.h"
 #include "SettingsList.h"
 #include "TaskWatchdog.h"
@@ -104,6 +105,7 @@ void clearEpubCacheIfNeeded(const String& filePath) {
   // Only clear cache for .epub files
   if (FsHelpers::hasEpubExtension(filePath)) {
     Epub(filePath.c_str(), "/.crosspoint").clearCache();
+    invalidateBookListStatusIndexEntry(filePath.c_str(), "/.crosspoint");
     LOG_DBG("WEB", "Cleared epub cache for: %s", filePath.c_str());
   }
 }
