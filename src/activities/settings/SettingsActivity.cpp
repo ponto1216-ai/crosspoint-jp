@@ -97,10 +97,78 @@ const char* SettingsActivity::currentSettingDescription() const {
       return tr(STR_READER_TEST_VIEW_DESC);
     case SettingAction::AozoraBunko:
     case SettingAction::None:
-      if ((*currentSettings)[settingIndex].nameId == StrId::STR_TEXT_AA) {
-        return tr(STR_READER_SETTING_DESC_TEXT_AA);
+      switch ((*currentSettings)[settingIndex].nameId) {
+        case StrId::STR_SLEEP_SCREEN:
+          switch (SETTINGS.sleepScreen) {
+            case CrossPointSettings::SLEEP_SCREEN_MODE::LIGHT:
+              return tr(STR_SETTINGS_DESC_SLEEP_LIGHT);
+            case CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM:
+              return tr(STR_SETTINGS_DESC_SLEEP_CUSTOM);
+            case CrossPointSettings::SLEEP_SCREEN_MODE::COVER:
+              return tr(STR_SETTINGS_DESC_SLEEP_COVER);
+            case CrossPointSettings::SLEEP_SCREEN_MODE::BLANK:
+              return tr(STR_SETTINGS_DESC_SLEEP_BLANK);
+            case CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM:
+              return tr(STR_SETTINGS_DESC_SLEEP_COVER_CUSTOM);
+            case CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM:
+              return tr(STR_SETTINGS_DESC_SLEEP_TRANSPARENT);
+            case CrossPointSettings::SLEEP_SCREEN_MODE::DARK:
+            default:
+              return tr(STR_SETTINGS_DESC_SLEEP_DARK);
+          }
+        case StrId::STR_SLEEP_COVER_MODE:
+          return SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP
+                     ? tr(STR_SETTINGS_DESC_COVER_CROP)
+                     : tr(STR_SETTINGS_DESC_COVER_FIT);
+        case StrId::STR_SLEEP_COVER_FILTER:
+          switch (SETTINGS.sleepScreenCoverFilter) {
+            case CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::BLACK_AND_WHITE:
+              return tr(STR_SETTINGS_DESC_FILTER_CONTRAST);
+            case CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::INVERTED_BLACK_AND_WHITE:
+              return tr(STR_SETTINGS_DESC_FILTER_INVERTED);
+            case CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER:
+            default:
+              return tr(STR_SETTINGS_DESC_FILTER_NONE);
+          }
+        case StrId::STR_SUNLIGHT_FADING_FIX:
+          return tr(STR_SETTINGS_DESC_FADING_FIX);
+        case StrId::STR_BOOK_STYLE:
+          switch (SETTINGS.embeddedStyle) {
+            case CrossPointSettings::BOOK_STYLE::CROSSPOINT_STYLE:
+              return tr(STR_SETTINGS_DESC_BOOK_STYLE_DEVICE);
+            case CrossPointSettings::BOOK_STYLE::EPUB_STYLE:
+              return tr(STR_SETTINGS_DESC_BOOK_STYLE_BOOK);
+            case CrossPointSettings::BOOK_STYLE::BALANCED_STYLE:
+            default:
+              return tr(STR_SETTINGS_DESC_BOOK_STYLE_BALANCED);
+          }
+        case StrId::STR_IMAGES:
+          switch (SETTINGS.imageRendering) {
+            case CrossPointSettings::IMAGE_RENDERING::IMAGES_PLACEHOLDER:
+              return tr(STR_SETTINGS_DESC_IMAGES_PLACEHOLDER);
+            case CrossPointSettings::IMAGE_RENDERING::IMAGES_SUPPRESS:
+              return tr(STR_SETTINGS_DESC_IMAGES_SUPPRESS);
+            case CrossPointSettings::IMAGE_RENDERING::IMAGES_DISPLAY:
+            default:
+              return tr(STR_SETTINGS_DESC_IMAGES_DISPLAY);
+          }
+        case StrId::STR_INVERT_IMAGES:
+          return tr(STR_SETTINGS_DESC_INVERT_IMAGES);
+        case StrId::STR_TEXT_AA:
+          return tr(STR_READER_SETTING_DESC_TEXT_AA);
+        case StrId::STR_TILT_PAGE_TURN:
+          switch (SETTINGS.tiltPageTurn) {
+            case CrossPointSettings::TILT_PAGE_TURN::TILT_NORMAL:
+              return tr(STR_SETTINGS_DESC_TILT_NORMAL);
+            case CrossPointSettings::TILT_PAGE_TURN::TILT_NVERTED:
+              return tr(STR_SETTINGS_DESC_TILT_INVERTED);
+            case CrossPointSettings::TILT_PAGE_TURN::TILT_OFF:
+            default:
+              return tr(STR_SETTINGS_DESC_TILT_OFF);
+          }
+        default:
+          return "";
       }
-      return "";
   }
   return "";
 }

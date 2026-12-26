@@ -82,7 +82,8 @@ void XtcReaderMenuActivity::loop() {
     }
 
     if (selectedAction == MenuAction::TILT_PAGE_TURN) {
-      SETTINGS.tiltPageTurn = !SETTINGS.tiltPageTurn;
+      SETTINGS.tiltPageTurn =
+          static_cast<uint8_t>((SETTINGS.tiltPageTurn + 1) % CrossPointSettings::TILT_PAGE_TURN_COUNT);
       SETTINGS.saveToFile();
       requestUpdate();
       return;
@@ -165,7 +166,9 @@ std::string XtcReaderMenuActivity::getMenuItemValue(const MenuAction action) con
     case MenuAction::BLUETOOTH:
       return PageRemote::config.enabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
     case MenuAction::TILT_PAGE_TURN:
-      return SETTINGS.tiltPageTurn ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
+      if (SETTINGS.tiltPageTurn == CrossPointSettings::TILT_NORMAL) return std::string(tr(STR_TILT_NORMAL));
+      if (SETTINGS.tiltPageTurn == CrossPointSettings::TILT_NVERTED) return std::string(tr(STR_TILT_INVERTED));
+      return std::string(tr(STR_STATE_OFF));
     default:
       return "";
   }

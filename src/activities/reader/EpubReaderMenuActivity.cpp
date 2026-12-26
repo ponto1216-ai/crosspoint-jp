@@ -338,7 +338,9 @@ std::string EpubReaderMenuActivity::getMenuItemValue(const MenuAction action) co
     case MenuAction::BLUETOOTH:
       return PageRemote::config.enabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
     case MenuAction::TILT_PAGE_TURN:
-      return SETTINGS.tiltPageTurn ? std::string(tr(STR_STATE_ON)) : std::string(tr(STR_STATE_OFF));
+      if (SETTINGS.tiltPageTurn == CrossPointSettings::TILT_NORMAL) return std::string(tr(STR_TILT_NORMAL));
+      if (SETTINGS.tiltPageTurn == CrossPointSettings::TILT_NVERTED) return std::string(tr(STR_TILT_INVERTED));
+      return std::string(tr(STR_STATE_OFF));
     case MenuAction::STYLE_LINE_SPACING: {
       const uint8_t spacing = SETTINGS.getDirectionSettings(verticalMode).lineSpacing;
       char valueBuf[16];
