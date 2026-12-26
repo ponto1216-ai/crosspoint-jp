@@ -27,6 +27,7 @@ static uint8_t computeHeadingBasePt(uint8_t fontSizeEnum) {
 }
 
 void SdCardFontSystem::begin(GfxRenderer& renderer) {
+  (void)renderer;
   registry_.discover();
 
   // Register this system as the SD font ID resolver in settings.
@@ -36,32 +37,24 @@ void SdCardFontSystem::begin(GfxRenderer& renderer) {
   };
   SETTINGS.sdFontResolverCtx = this;
 
-  // If user has a saved SD font selection, load it
-  if (SETTINGS.horizontal.sdFontFamilyName[0] != '\0') {
-    const auto* family = registry_.findFamily(SETTINGS.horizontal.sdFontFamilyName);
-    if (family) {
-      uint8_t basePt = fontSizeEnumToPt(SETTINGS.horizontal.fontSize);
-      uint8_t headingPt = computeHeadingBasePt(SETTINGS.horizontal.fontSize);
-      SD_FONT_DIAG_CONTEXT(SETTINGS.horizontal.sdFontFamilyName, basePt, -1, -1);
-      const uint32_t fontLoadStartedAt = SD_FONT_DIAG_NOW_US();
-      SD_FONT_DIAG_FONT_LOAD_BEFORE();
-      if (manager_.loadFamily(*family, renderer, basePt, headingPt)) {
-        SD_FONT_DIAG_FONT_LOAD_AFTER(true, fontLoadStartedAt);
-        LOG_DBG("SDFS", "Loaded SD card font family: %s (base=%upt, heading=%upt)",
-                SETTINGS.horizontal.sdFontFamilyName, basePt, headingPt);
-      } else {
-        SD_FONT_DIAG_FONT_LOAD_AFTER(false, fontLoadStartedAt);
-        LOG_ERR("SDFS", "Failed to load SD font family: %s (clearing)", SETTINGS.horizontal.sdFontFamilyName);
-        SETTINGS.horizontal.sdFontFamilyName[0] = '\0';
-      }
-    } else {
-      LOG_DBG("SDFS", "SD font family not found on card: %s (clearing)", SETTINGS.horizontal.sdFontFamilyName);
-      SETTINGS.horizontal.sdFontFamilyName[0] = '\0';
-    }
+  // Validate saved SD font selections against discovered families without
+  // eagerly loading font files on boot/wake. Reader activities call
+  // ensureSdFontLoaded(isVertical) so Home wakes do zero SD font I/O and
+  // vertical reader wakes load only the vertical font once.
+  if (SETTINGS.horizontal.sdFontFamilyName[0] != '\0' &&
+      registry_.findFamily(SETTINGS.horizontal.sdFontFamilyName) == nullptr) {
+    LOG_DBG("SDFS", "SD font family not found on card: %s (clearing)", SETTINGS.horizontal.sdFontFamilyName);
+    SETTINGS.horizontal.sdFontFamilyName[0] = '\0';
+  }
+  if (SETTINGS.vertical.sdFontFamilyName[0] != '\0' &&
+      registry_.findFamily(SETTINGS.vertical.sdFontFamilyName) == nullptr) {
+    LOG_DBG("SDFS", "SD font family not found on card: %s (clearing)", SETTINGS.vertical.sdFontFamilyName);
+    SETTINGS.vertical.sdFontFamilyName[0] = '\0';
   }
 
   // Suppress ExternalFont reader rendering when SD card font is active
-  FontManager::getInstance().setSdCardFontActive(SETTINGS.horizontal.sdFontFamilyName[0] != '\0');
+  FontManager::getInstance().setSdCardFontActive(SETTINGS.horizontal.sdFontFamilyName[0] != '\0' ||
+                                                 SETTINGS.vertical.sdFontFamilyName[0] != '\0');
 
   LOG_DBG("SDFS", "SD font system ready (%d families discovered)", registry_.getFamilyCount());
 }

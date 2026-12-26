@@ -250,14 +250,34 @@ void FontManager::loadSettings() {
   }
 
   // Load reader font settings
-  int savedIndex;
+  int savedIndex = -1;
   serialization::readPod(file, savedIndex);
 
   std::string savedFilename;
   serialization::readString(file, savedFilename);
 
+  // Load UI font settings (version 2+)
+  int savedUiIndex = -1;
+  std::string savedUiFilename;
+  if (version >= 2) {
+    serialization::readPod(file, savedUiIndex);
+    serialization::readString(file, savedUiFilename);
+  }
+  file.close();
+
+  const bool needsReaderFont = savedIndex >= 0 && !savedFilename.empty();
+  const bool needsUiFont = savedUiIndex >= 0 && !savedUiFilename.empty();
+  if (!needsReaderFont && !needsUiFont) {
+    return;
+  }
+
+  // Only scan /fonts on boot/wake when an external .bin font is actually active.
+  if (_fontCount == 0) {
+    scanFonts();
+  }
+
   // Find matching reader font by filename
-  if (savedIndex >= 0 && !savedFilename.empty()) {
+  if (needsReaderFont) {
     for (int i = 0; i < _fontCount; i++) {
       if (savedFilename == _fonts[i].filename) {
         _selectedIndex = i;
@@ -271,28 +291,17 @@ void FontManager::loadSettings() {
     }
   }
 
-  // Load UI font settings (version 2+)
-  if (version >= 2) {
-    int savedUiIndex;
-    serialization::readPod(file, savedUiIndex);
-
-    std::string savedUiFilename;
-    serialization::readString(file, savedUiFilename);
-
-    if (savedUiIndex >= 0 && !savedUiFilename.empty()) {
-      for (int i = 0; i < _fontCount; i++) {
-        if (savedUiFilename == _fonts[i].filename) {
-          _selectedUiIndex = i;
-          loadSelectedUiFont();
-          Serial.printf("[FONT_MGR] Restored UI font: %s\n", savedUiFilename.c_str());
-          break;
-        }
-      }
-      if (_selectedUiIndex < 0) {
-        Serial.printf("[FONT_MGR] Saved UI font not found: %s\n", savedUiFilename.c_str());
+  if (needsUiFont) {
+    for (int i = 0; i < _fontCount; i++) {
+      if (savedUiFilename == _fonts[i].filename) {
+        _selectedUiIndex = i;
+        loadSelectedUiFont();
+        Serial.printf("[FONT_MGR] Restored UI font: %s\n", savedUiFilename.c_str());
+        break;
       }
     }
+    if (_selectedUiIndex < 0) {
+      Serial.printf("[FONT_MGR] Saved UI font not found: %s\n", savedUiFilename.c_str());
+    }
   }
-
-  file.close();
 }
