@@ -19,6 +19,7 @@
 #include "VerticalTextUtils.h"
 
 // Built-in CJK UI font (embedded in flash) - 20px only
+#include "UiFontFallback.h"
 #include "cjk_ui_font_21.h"
 
 // Reader font IDs (from fontIds.h) - used to determine when to use external
@@ -148,6 +149,21 @@ uint32_t verticalPresentationCodepoint(const uint32_t cp) {
   }
 }
 
+uint32_t uiSubstituteBuiltinGlyph(const uint32_t cp) {
+  const uint32_t alt = UiFontFallback::lookupSubstitute(cp);
+  if (alt != 0 && CjkUiFont21::hasCjkUiGlyph(alt)) {
+    return alt;
+  }
+  return 0;
+}
+
+uint32_t uiMissingBuiltinPlaceholder(const uint32_t cp) {
+  if (cp >= 0x80 && CjkUiFont21::hasCjkUiGlyph(UiFontFallback::kMissingGlyphPlaceholder)) {
+    return UiFontFallback::kMissingGlyphPlaceholder;
+  }
+  return 0;
+}
+
 bool hasUiGlyphForText(const char* text) {
   if (text == nullptr || *text == '\0') {
     return false;
@@ -156,7 +172,8 @@ bool hasUiGlyphForText(const char* text) {
   const char* ptr = text;
   uint32_t cp;
   while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&ptr)))) {
-    if (CjkUiFont21::hasCjkUiGlyph(cp)) {
+    cp = displayCodepoint(cp, true);
+    if (CjkUiFont21::hasCjkUiGlyph(cp) || uiSubstituteBuiltinGlyph(cp) != 0 || uiMissingBuiltinPlaceholder(cp) != 0) {
       return true;
     }
   }
@@ -559,6 +576,18 @@ int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontF
           }
         }
 
+        // Fall back to a built-in substitute glyph, or geta mark for unmapped non-ASCII
+        if (!hasChar) {
+          uint32_t fallbackCp = uiSubstituteBuiltinGlyph(cp);
+          if (fallbackCp == 0) {
+            fallbackCp = uiMissingBuiltinPlaceholder(cp);
+          }
+          if (fallbackCp != 0) {
+            width += CjkUiFont21::getCjkUiGlyphWidth(fallbackCp);
+            hasChar = true;
+          }
+        }
+
         // Default width for unknown characters
         if (!hasChar) {
           width += 10;
@@ -625,7 +654,9 @@ int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontF
     bool hasCjkChar = false;
     uint32_t testCp;
     while ((testCp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&checkPtr)))) {
-      if (CjkUiFont21::hasCjkUiGlyph(testCp)) {
+      testCp = displayCodepoint(testCp, true);
+      if (CjkUiFont21::hasCjkUiGlyph(testCp) || uiSubstituteBuiltinGlyph(testCp) != 0 ||
+          uiMissingBuiltinPlaceholder(testCp) != 0) {
         hasUiFontChar = true;
       }
       if (isCjkCodepoint(testCp)) {
@@ -647,42 +678,54 @@ int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontF
       FontManager& fmLocal = FontManager::getInstance();
       uint32_t cp;
       while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&ptr)))) {
-        // Check if character is in our UI font (includes CJK and English)
+        cp = displayCodepoint(cp, true);
+        // 1. Built-in UI font (Flash, fast)
         uint8_t actualWidth = CjkUiFont21::getCjkUiGlyphWidth(cp);
-
         if (actualWidth > 0) {
-          // Character is in the UI font: match renderBuiltinCjkGlyph().
           width += actualWidth;
-        } else if (isCjkCodepoint(cp)) {
-          // CJK character not in UI font: try UI external font, then reader
-          ExternalFont* uiExtFont = nullptr;
-          if (fmLocal.isUiFontEnabled()) {
-            uiExtFont = fmLocal.getActiveUiFont();
-          } else if (fmLocal.isExternalFontEnabled()) {
-            uiExtFont = fmLocal.getActiveFont();
-          }
+          continue;
+        }
 
-          if (uiExtFont) {
-            uint8_t minX, advanceX;
-            if (uiExtFont->getGlyphMetrics(cp, &minX, &advanceX)) {
-              width += advanceX;
-            } else {
-              // External font doesn't have this glyph either, use its charWidth
-              width += uiExtFont->getCharWidth();
-            }
-          } else {
-            // No external font, use built-in font width
-            const EpdGlyph* glyph = fontFamily.getGlyph(cp, style);
-            if (glyph) {
-              width += fp4::toPixel(glyph->advanceX);
-            }
+        // 2. External UI font (and reader external font for CJK) when the glyph exists
+        bool measured = false;
+        if (fmLocal.isUiFontEnabled()) {
+          if (ExternalFont* uiExtFont = fmLocal.getActiveUiFont(); uiExtFont && uiExtFont->getGlyph(cp) != nullptr) {
+            uint8_t minX = 0, advanceX = uiExtFont->getCharWidth();
+            uiExtFont->getGlyphMetrics(cp, &minX, &advanceX);
+            width += advanceX;
+            measured = true;
           }
-        } else {
-          // Character not in UI font: use built-in font width
-          const EpdGlyph* glyph = fontFamily.getGlyph(cp, style);
-          if (glyph) {
-            width += fp4::toPixel(glyph->advanceX);
+        }
+        if (!measured && isCjkCodepoint(cp) && fmLocal.isExternalFontEnabled()) {
+          if (ExternalFont* extFont = fmLocal.getActiveFont(); extFont && extFont->getGlyph(cp) != nullptr) {
+            uint8_t minX = 0, advanceX = extFont->getCharWidth();
+            extFont->getGlyphMetrics(cp, &minX, &advanceX);
+            width += advanceX;
+            measured = true;
           }
+        }
+        if (measured) continue;
+
+        // 3. Built-in UI substitute glyph (kyujitai / compatibility kanji / symbols)
+        if (const uint32_t altCp = uiSubstituteBuiltinGlyph(cp); altCp != 0) {
+          width += CjkUiFont21::getCjkUiGlyphWidth(altCp);
+          continue;
+        }
+
+        // 4. Built-in EPD font (Latin / accented Latin / ASCII)
+        if (const EpdGlyph* glyph = fontFamily.getGlyph(cp, style)) {
+          width += fp4::toPixel(glyph->advanceX);
+          continue;
+        }
+
+        // 5. Final placeholder (〓) for unmapped non-ASCII characters
+        if (const uint32_t placeholderCp = uiMissingBuiltinPlaceholder(cp); placeholderCp != 0) {
+          width += CjkUiFont21::getCjkUiGlyphWidth(placeholderCp);
+          continue;
+        }
+
+        if (const EpdGlyph* qGlyph = fontFamily.getGlyph('?', style)) {
+          width += fp4::toPixel(qGlyph->advanceX);
         }
       }
       return width;
@@ -866,6 +909,34 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
             uint8_t advanceX = charWidth;
             uiExtFont->getGlyphMetrics(cp, nullptr, &advanceX);
             xPos += advanceX;
+            rendered = true;
+          }
+        }
+
+        // Fall back to a built-in substitute glyph, or geta mark for unmapped non-ASCII
+        if (!rendered) {
+          uint32_t fallbackCp = uiSubstituteBuiltinGlyph(cp);
+          if (fallbackCp == 0) {
+            fallbackCp = uiMissingBuiltinPlaceholder(cp);
+          }
+          if (fallbackCp != 0) {
+            const uint8_t* bitmap = CjkUiFont21::getCjkUiGlyph(fallbackCp);
+            const uint8_t advanceWidth = CjkUiFont21::getCjkUiGlyphWidth(fallbackCp);
+            const uint8_t height = CjkUiFont21::CJK_UI_FONT_HEIGHT;
+            const uint8_t bytesPerRow = CjkUiFont21::CJK_UI_FONT_BYTES_PER_ROW;
+            const uint8_t glyphWidth = CjkUiFont21::CJK_UI_FONT_WIDTH;
+
+            for (uint8_t glyphY = 0; glyphY < height; glyphY++) {
+              for (uint8_t glyphX = 0; glyphX < glyphWidth; glyphX++) {
+                const uint8_t byteIndex = glyphY * bytesPerRow + (glyphX / 8);
+                const uint8_t bitIndex = 7 - (glyphX % 8);
+                const uint8_t byte = pgm_read_byte(&bitmap[byteIndex]);
+                if ((byte >> bitIndex) & 1) {
+                  drawPixel(xPos + glyphX, y + glyphY, black);
+                }
+              }
+            }
+            xPos += advanceWidth;
             rendered = true;
           }
         }
@@ -1634,6 +1705,168 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   free(outputRow);
   free(rowBytes);
   cleanup();
+}
+
+bool GfxRenderer::drawBitmapWithGrayscalePlanes(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
+                                                const int maxHeight, uint8_t* lsbOut, uint8_t* msbOut,
+                                                const float cropX, const float cropY, const bool writeBw) const {
+  if ((fontCacheManager_ && fontCacheManager_->isScanning()) || bitmap.is1Bit() || !lsbOut || !msbOut ||
+      (writeBw && !frameBuffer) || _stripActive) {
+    return false;
+  }
+
+  float scale = 1.0f;
+  bool isScaled = false;
+  const int cropPixX = std::floor(bitmap.getWidth() * cropX / 2.0f);
+  const int cropPixY = std::floor(bitmap.getHeight() * cropY / 2.0f);
+  const float croppedWidth = (1.0f - cropX) * static_cast<float>(bitmap.getWidth());
+  const float croppedHeight = (1.0f - cropY) * static_cast<float>(bitmap.getHeight());
+  bool hasTargetBounds = false;
+  float fitScale = 1.0f;
+
+  if (maxWidth > 0 && croppedWidth > 0.0f) {
+    fitScale = static_cast<float>(maxWidth) / croppedWidth;
+    hasTargetBounds = true;
+  }
+  if (maxHeight > 0 && croppedHeight > 0.0f) {
+    const float heightScale = static_cast<float>(maxHeight) / croppedHeight;
+    fitScale = hasTargetBounds ? std::min(fitScale, heightScale) : heightScale;
+    hasTargetBounds = true;
+  }
+  if (hasTargetBounds) {
+    scale = fitScale;
+    if (scale > 2.0f) scale = 2.0f;
+    if (scale <= 0.0f) scale = 1.0f;
+    isScaled = (scale != 1.0f);
+  }
+
+  const int outputRowSize = (bitmap.getWidth() + 3) / 4;
+  auto* outputRow = static_cast<uint8_t*>(malloc(outputRowSize));
+  auto* rowBytes = static_cast<uint8_t*>(malloc(bitmap.getRowBytes()));
+  if (!outputRow || !rowBytes) {
+    LOG_ERR("GFX", "!! Failed to allocate BMP row buffers for 1-pass grayscale");
+    free(outputRow);
+    free(rowBytes);
+    return false;
+  }
+
+  auto writePixelAllPlanes = [&](const int screenX, const int screenY, const uint8_t val) {
+    if (val >= 3) return;
+    int phyX = 0;
+    int phyY = 0;
+    rotateCoordinates(orientation, screenX, screenY, &phyX, &phyY, panelWidth, panelHeight);
+    if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) return;
+    const uint32_t byteIndex = static_cast<uint32_t>(phyY) * panelWidthBytes + (phyX / 8);
+    const uint8_t mask = static_cast<uint8_t>(1u << (7 - (phyX % 8)));
+    if (writeBw) frameBuffer[byteIndex] &= static_cast<uint8_t>(~mask);
+    if (val == 1) {
+      lsbOut[byteIndex] |= mask;
+      msbOut[byteIndex] |= mask;
+    } else if (val == 2) {
+      msbOut[byteIndex] |= mask;
+    }
+  };
+
+  if (isScaled) {
+    const int outCols = std::max(1, static_cast<int>(std::floor((bitmap.getWidth() - 2 * cropPixX) * scale)));
+    auto* bestCols = static_cast<uint8_t*>(malloc(static_cast<size_t>(outCols)));
+    if (!bestCols) {
+      LOG_ERR("GFX", "!! Failed to allocate downscale column buffer for 1-pass grayscale");
+      free(outputRow);
+      free(rowBytes);
+      return false;
+    }
+    const float rowsPerOutRow = 1.0f / scale;
+    const int stride = std::max(1, static_cast<int>(std::floor(rowsPerOutRow / 8.0f + 0.5f)));
+
+    auto flushCols = [&](const int screenY) {
+      for (int col = 0; col < outCols; col++) {
+        const int screenX = x + col;
+        if (screenX < 0 || screenX >= getScreenWidth()) continue;
+        writePixelAllPlanes(screenX, screenY, bestCols[col]);
+      }
+    };
+
+    int currentScreenY = 0;
+    bool haveGroup = false;
+    int groupRow = 0;
+    for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
+      const int bmpScreenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY);
+      int screenY = std::floor(bmpScreenY * scale);
+      screenY += y;
+      if (screenY >= getScreenHeight()) break;
+
+      const BmpReaderError rowErr = bitmap.readNextRow(outputRow, rowBytes);
+      if (rowErr != BmpReaderError::Ok) {
+        LOG_ERR("GFX", "Failed to read row %d from bitmap: %s", bmpY, Bitmap::errorToString(rowErr));
+        free(bestCols);
+        free(outputRow);
+        free(rowBytes);
+        return false;
+      }
+      if (screenY < 0) continue;
+
+      if (!haveGroup) {
+        currentScreenY = screenY;
+        memset(bestCols, 3, static_cast<size_t>(outCols));
+        groupRow = 0;
+        haveGroup = true;
+      } else if (screenY != currentScreenY) {
+        flushCols(currentScreenY);
+        currentScreenY = screenY;
+        memset(bestCols, 3, static_cast<size_t>(outCols));
+        groupRow = 0;
+      }
+      if (groupRow % stride == 0) {
+        for (int col = 0; col < outCols; col++) {
+          const int srcX0 = cropPixX + static_cast<int>(std::floor((float)col / scale));
+          const int srcX1 = cropPixX + static_cast<int>(std::floor((float)(col + 1) / scale));
+          const int srcXEnd = std::min(srcX1, bitmap.getWidth() - cropPixX);
+          if (srcX0 >= srcXEnd) continue;
+          int rowBest = 3;
+          for (int bx = srcX0; bx < srcXEnd; bx += stride) {
+            const uint8_t v = outputRow[bx / 4] >> (6 - ((bx * 2) % 8)) & 0x3;
+            if (v < rowBest) rowBest = v;
+            if (rowBest == 0) break;
+          }
+          if (rowBest < bestCols[col]) bestCols[col] = static_cast<uint8_t>(rowBest);
+        }
+      }
+      groupRow++;
+    }
+    if (haveGroup) flushCols(currentScreenY);
+    free(bestCols);
+    free(outputRow);
+    free(rowBytes);
+    return true;
+  }
+
+  for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
+    int screenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY);
+    screenY += y;
+    if (screenY >= getScreenHeight()) break;
+
+    const BmpReaderError rowErr = bitmap.readNextRow(outputRow, rowBytes);
+    if (rowErr != BmpReaderError::Ok) {
+      LOG_ERR("GFX", "Failed to read row %d from bitmap: %s", bmpY, Bitmap::errorToString(rowErr));
+      free(outputRow);
+      free(rowBytes);
+      return false;
+    }
+    if (screenY < 0 || bmpY < cropPixY) continue;
+
+    for (int bmpX = cropPixX; bmpX < bitmap.getWidth() - cropPixX; bmpX++) {
+      const int screenX = (bmpX - cropPixX) + x;
+      if (screenX >= getScreenWidth()) break;
+      if (screenX < 0) continue;
+      const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
+      writePixelAllPlanes(screenX, screenY, val);
+    }
+  }
+
+  free(outputRow);
+  free(rowBytes);
+  return true;
 }
 
 void GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
@@ -2539,6 +2772,15 @@ int GfxRenderer::getEllipsisDigitTightening(const int fontId, const int cjkAdvan
   return VerticalTextUtils::ellipsisDigitTightening(path, cjkAdvance);
 }
 
+bool GfxRenderer::isBizudFont(const int fontId) const {
+  const auto it = sdCardFonts_.find(fontId);
+  if (it != sdCardFonts_.end() && it->second != nullptr) {
+    const char* path = it->second->getFilePath();
+    if (path != nullptr && std::strstr(path, "BIZUD") != nullptr) return true;
+  }
+  return false;
+}
+
 void GfxRenderer::drawTextSideways(const int fontId, const int x, const int y, const char* text, const bool black,
                                    const EpdFontFamily::Style style, const int columnWidth) const {
   if (text == nullptr || *text == '\0') return;
@@ -2684,9 +2926,13 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
       uint32_t cp;
       while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&ptr)))) {
         cp = displayCodepoint(cp, true);
-        if (CjkUiFont21::hasCjkUiGlyph(cp)) {
-          const uint8_t* bitmap = CjkUiFont21::getCjkUiGlyph(cp);
-          const uint8_t width = CjkUiFont21::getCjkUiGlyphWidth(cp);
+        uint32_t drawCp = CjkUiFont21::hasCjkUiGlyph(cp) ? cp : uiSubstituteBuiltinGlyph(cp);
+        if (drawCp == 0) {
+          drawCp = uiMissingBuiltinPlaceholder(cp);
+        }
+        if (drawCp != 0) {
+          const uint8_t* bitmap = CjkUiFont21::getCjkUiGlyph(drawCp);
+          const uint8_t width = CjkUiFont21::getCjkUiGlyphWidth(drawCp);
           const uint8_t height = CjkUiFont21::CJK_UI_FONT_HEIGHT;
           const uint8_t bytesPerRow = CjkUiFont21::CJK_UI_FONT_BYTES_PER_ROW;
 
@@ -2748,13 +2994,17 @@ void GfxRenderer::drawTextRotated90CW(const int fontId, const int x, const int y
       uint8_t bytesPerChar = 0;
       uint8_t advance = 0;
 
-      if (CjkUiFont21::hasCjkUiGlyph(cp)) {
-        bitmap = CjkUiFont21::getCjkUiGlyph(cp);
+      uint32_t builtinCp = CjkUiFont21::hasCjkUiGlyph(cp) ? cp : uiSubstituteBuiltinGlyph(cp);
+      if (builtinCp == 0 && font.getGlyph(cp, style) == nullptr) {
+        builtinCp = uiMissingBuiltinPlaceholder(cp);
+      }
+      if (builtinCp != 0) {
+        bitmap = CjkUiFont21::getCjkUiGlyph(builtinCp);
         fontWidth = CjkUiFont21::CJK_UI_FONT_WIDTH;
         fontHeight = CjkUiFont21::CJK_UI_FONT_HEIGHT;
         bytesPerRow = CjkUiFont21::CJK_UI_FONT_BYTES_PER_ROW;
         bytesPerChar = CjkUiFont21::CJK_UI_FONT_BYTES_PER_CHAR;
-        advance = CjkUiFont21::getCjkUiGlyphWidth(cp);
+        advance = CjkUiFont21::getCjkUiGlyphWidth(builtinCp);
       }
 
       if (bitmap && advance > 0) {
@@ -3003,8 +3253,8 @@ bool GfxRenderer::copyRegionToBuffer(int x, int y, int width, int height, uint8_
     return false;
   }
 
-  uint8_t* frameBuffer = getFrameBuffer();
-  if (!frameBuffer) {
+  uint8_t* fb = getFrameBuffer();
+  if (!fb) {
     return false;
   }
 
@@ -3015,28 +3265,48 @@ bool GfxRenderer::copyRegionToBuffer(int x, int y, int width, int height, uint8_
     return false;
   }
 
-  memset(outBuffer, 0, outBufferSize);
+  int ax = 0, ay = 0, bx = 0, by = 0;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
+  const int phyXMin = std::min(ax, bx);
+  const int phyXMax = std::max(ax, bx);
+  const int phyYMin = std::min(ay, by);
+  const int phyYMax = std::max(ay, by);
+  if (phyXMin < 0 || phyXMax >= panelWidth || phyYMin < 0 || phyYMax >= panelHeight) {
+    return false;
+  }
 
-  size_t dstBitIndex = 0;
+  const int phyW = phyXMax - phyXMin + 1;
+  if ((phyXMin & 7) == 0 && (phyW & 7) == 0) {
+    const size_t rowBytes = static_cast<size_t>(phyW) >> 3;
+    const size_t xByteOffset = static_cast<size_t>(phyXMin) >> 3;
+    for (int py = phyYMin; py <= phyYMax; ++py) {
+      const size_t dstOff = static_cast<size_t>(py - phyYMin) * rowBytes;
+      const uint8_t* srcRow = fb + static_cast<size_t>(py) * panelWidthBytes + xByteOffset;
+      memcpy(outBuffer + dstOff, srcRow, rowBytes);
+    }
+    return true;
+  }
 
-  for (int yy = 0; yy < height; yy++) {
-    const int srcY = y + yy;
-
-    for (int xx = 0; xx < width; xx++) {
-      const int srcX = x + xx;
-
-      const size_t srcBitIndex =
-          static_cast<size_t>(srcY) * static_cast<size_t>(screenWidth) + static_cast<size_t>(srcX);
-
-      const bool bit = (frameBuffer[srcBitIndex / 8] & (0x80 >> (srcBitIndex % 8))) != 0;
-
-      if (bit) {
-        outBuffer[dstBitIndex / 8] |= (0x80 >> (dstBitIndex % 8));
-      } else {
-        outBuffer[dstBitIndex / 8] &= ~(0x80 >> (dstBitIndex % 8));
+  memset(outBuffer, 0, needed);
+  size_t dstByteIdx = 0;
+  uint8_t dstMask = 0x80;
+  for (int py = phyYMin; py <= phyYMax; ++py) {
+    const uint8_t* srcRow = fb + static_cast<size_t>(py) * panelWidthBytes;
+    size_t srcByteIdx = static_cast<size_t>(phyXMin) >> 3;
+    uint8_t srcMask = static_cast<uint8_t>(0x80u >> (phyXMin & 7));
+    for (int px = phyXMin; px <= phyXMax; ++px) {
+      if (srcRow[srcByteIdx] & srcMask) {
+        outBuffer[dstByteIdx] |= dstMask;
       }
-
-      dstBitIndex++;
+      if ((srcMask >>= 1) == 0) {
+        srcMask = 0x80;
+        ++srcByteIdx;
+      }
+      if ((dstMask >>= 1) == 0) {
+        dstMask = 0x80;
+        ++dstByteIdx;
+      }
     }
   }
 
@@ -3054,8 +3324,8 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
     return false;
   }
 
-  uint8_t* frameBuffer = getFrameBuffer();
-  if (!frameBuffer) {
+  uint8_t* fb = getFrameBuffer();
+  if (!fb) {
     return false;
   }
 
@@ -3066,26 +3336,49 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
     return false;
   }
 
-  size_t srcBitIndex = 0;
+  int ax = 0, ay = 0, bx = 0, by = 0;
+  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
+  const int phyXMin = std::min(ax, bx);
+  const int phyXMax = std::max(ax, bx);
+  const int phyYMin = std::min(ay, by);
+  const int phyYMax = std::max(ay, by);
+  if (phyXMin < 0 || phyXMax >= panelWidth || phyYMin < 0 || phyYMax >= panelHeight) {
+    return false;
+  }
 
-  for (int yy = 0; yy < height; yy++) {
-    const int dstY = y + yy;
+  const int phyW = phyXMax - phyXMin + 1;
+  if ((phyXMin & 7) == 0 && (phyW & 7) == 0) {
+    const size_t rowBytes = static_cast<size_t>(phyW) >> 3;
+    const size_t xByteOffset = static_cast<size_t>(phyXMin) >> 3;
+    for (int py = phyYMin; py <= phyYMax; ++py) {
+      const size_t srcOff = static_cast<size_t>(py - phyYMin) * rowBytes;
+      uint8_t* dstRow = fb + static_cast<size_t>(py) * panelWidthBytes + xByteOffset;
+      memcpy(dstRow, inBuffer + srcOff, rowBytes);
+    }
+    return true;
+  }
 
-    for (int xx = 0; xx < width; xx++) {
-      const int dstX = x + xx;
-
-      const bool bit = (inBuffer[srcBitIndex / 8] & (0x80 >> (srcBitIndex % 8))) != 0;
-
-      const size_t dstBitIndex =
-          static_cast<size_t>(dstY) * static_cast<size_t>(screenWidth) + static_cast<size_t>(dstX);
-
-      if (bit) {
-        frameBuffer[dstBitIndex / 8] |= (0x80 >> (dstBitIndex % 8));
+  size_t srcByteIdx = 0;
+  uint8_t srcMask = 0x80;
+  for (int py = phyYMin; py <= phyYMax; ++py) {
+    uint8_t* dstRow = fb + static_cast<size_t>(py) * panelWidthBytes;
+    size_t dstByteIdx = static_cast<size_t>(phyXMin) >> 3;
+    uint8_t dstMask = static_cast<uint8_t>(0x80u >> (phyXMin & 7));
+    for (int px = phyXMin; px <= phyXMax; ++px) {
+      if (inBuffer[srcByteIdx] & srcMask) {
+        dstRow[dstByteIdx] |= dstMask;
       } else {
-        frameBuffer[dstBitIndex / 8] &= ~(0x80 >> (dstBitIndex % 8));
+        dstRow[dstByteIdx] &= static_cast<uint8_t>(~dstMask);
       }
-
-      srcBitIndex++;
+      if ((srcMask >>= 1) == 0) {
+        srcMask = 0x80;
+        ++srcByteIdx;
+      }
+      if ((dstMask >>= 1) == 0) {
+        dstMask = 0x80;
+        ++dstByteIdx;
+      }
     }
   }
 
@@ -3093,6 +3386,10 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
 }
 // unused
 // void GfxRenderer::grayscaleRevert() const { display.grayscaleRevert(); }
+
+void GfxRenderer::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) const {
+  display.copyGrayscaleBuffers(lsbBuffer, msbBuffer);
+}
 
 void GfxRenderer::copyGrayscaleLsbBuffers() const { display.copyGrayscaleLsbBuffers(frameBuffer); }
 
@@ -3304,6 +3601,18 @@ void GfxRenderer::renderChar(const int fontId, const EpdFontFamily& fontFamily, 
           }
         }
       }
+
+      // Substitute kyujitai / compatibility kanji / variants using built-in UI font
+      if (const uint32_t altCp = uiSubstituteBuiltinGlyph(displayCp); altCp != 0) {
+        renderBuiltinCjkGlyph(altCp, x, *y, pixelState);
+        return;
+      }
+
+      // Final placeholder (〓) when no font can render this CJK codepoint
+      if (const uint32_t placeholderCp = uiMissingBuiltinPlaceholder(displayCp); placeholderCp != 0) {
+        renderBuiltinCjkGlyph(placeholderCp, x, *y, pixelState);
+        return;
+      }
     } else {
       // Non-CJK characters in UI - check built-in UI font first
       if (CjkUiFont21::hasCjkUiGlyph(displayCp)) {
@@ -3321,6 +3630,18 @@ void GfxRenderer::renderChar(const int fontId, const EpdFontFamily& fontFamily, 
             renderExternalGlyph(bitmap, uiExtFont, x, *y, pixelState, advanceX, minX);
             return;
           }
+        }
+      }
+      // Substitute unmapped symbols / archaic kana (e.g. ‼ -> ！) using built-in UI font
+      if (const uint32_t altCp = uiSubstituteBuiltinGlyph(displayCp); altCp != 0) {
+        renderBuiltinCjkGlyph(altCp, x, *y, pixelState);
+        return;
+      }
+      // Fall through to EPD font if it has the glyph; otherwise render geta mark for non-ASCII
+      if (fontFamily.getGlyph(displayCp, style) == nullptr) {
+        if (const uint32_t placeholderCp = uiMissingBuiltinPlaceholder(displayCp); placeholderCp != 0) {
+          renderBuiltinCjkGlyph(placeholderCp, x, *y, pixelState);
+          return;
         }
       }
       // Fall through to EPD font rendering below

@@ -10,21 +10,22 @@ enum class ReadingStatus : uint8_t {
   Finished  // progress.bin が存在し、読了フラグあり
 };
 
+// The browser keeps the expensive per-book SD-card checks in this compact
+// on-card index. Unknown values deliberately fall back to the authoritative
+// per-book files, so a missing or corrupt index can only cost time, never show
+// an incorrect status.
+enum class CachedBookStatus : uint8_t { NotGenerated, Resumable, Complete, Unknown = 0xff };
+
 struct ReadingProgress {
   static constexpr uint8_t PERCENT_UNKNOWN = 0xff;
 
   ReadingStatus status = ReadingStatus::Unread;
   uint8_t percent = PERCENT_UNKNOWN;
   bool hasBookmarks = false;
+  CachedBookStatus cacheStatus = CachedBookStatus::Unknown;
 
   bool hasPercent() const { return percent <= 100; }
 };
-
-// The browser keeps the expensive per-book SD-card checks in this compact
-// on-card index. Unknown values deliberately fall back to the authoritative
-// per-book files, so a missing or corrupt index can only cost time, never show
-// an incorrect status.
-enum class CachedBookStatus : uint8_t { NotGenerated, Resumable, Complete, Unknown = 0xff };
 
 struct BookListStatusEntry {
   std::string cacheEntryName;

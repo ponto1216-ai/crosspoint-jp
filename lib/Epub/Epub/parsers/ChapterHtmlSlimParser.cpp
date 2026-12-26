@@ -349,7 +349,8 @@ void ChapterHtmlSlimParser::noteEmptyBlockBreak() {
 
 bool ChapterHtmlSlimParser::addExplicitBlankLine() {
   if (!currentTextBlock ||
-      (!epub->isPlainText() && consecutiveExplicitBlankLines >= MAX_CONSECUTIVE_EXPLICIT_BLANK_LINES)) return false;
+      (!epub->isPlainText() && consecutiveExplicitBlankLines >= MAX_CONSECUTIVE_EXPLICIT_BLANK_LINES))
+    return false;
 
   // ParsedText discards empty words. A zero-width space keeps one invisible
   // layout line in the cache while occupying no visible text width.
@@ -1033,9 +1034,14 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     }
                     // Image dimensions are already clamped to the viewport.
                     // Leave one column and its gutter for the following text.
-                    // Keep the normal column gutter plus a small visual gap
-                    // before the body column (and its right-side ruby) starts.
-                    self->currentPageNextX = xPos - columnSpacing - columnWidth - 2;
+                    // Keep the normal (or ruby-aware) column gutter plus a small
+                    // visual gap before the body column (and its right-side ruby) starts.
+                    const int imageColumnGutter =
+                        TextBlock::rubyFontId != 0
+                            ? std::max(columnSpacing, TextBlock::getVerticalRubyRightOverflow(
+                                                          self->renderer, self->fontId, columnWidth))
+                            : columnSpacing;
+                    self->currentPageNextX = xPos - imageColumnGutter - columnWidth - 2;
                   }
                   imageY = std::max(0, (self->viewportHeight - displayHeight) / 2);
                 } else {
@@ -1140,7 +1146,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     if (self->lowMemoryAbortRequested) return;
     self->inRuby = true;
     self->rubyStartWordIndex = self->currentTextBlock ? static_cast<int>(self->currentTextBlock->size()) : 0;
+    self->rubySegmentStartWordIndex = self->rubyStartWordIndex;
+    self->inRubyBaseTag = false;
+    self->rubyBaseTagStartWordIndex = -1;
     self->rubyTextBuffer.clear();
+    self->rubyBaseSpans.clear();
+    self->rubyRtTexts.clear();
     self->collectingRubyText = false;
     self->depth += 1;
     return;
@@ -1149,6 +1160,15 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   if (strcmp(name, "rb") == 0) {
     // <rb> is ruby base text. Treat it as normal text inside <ruby>.
     self->flushPartWordBuffer();
+    if (self->inRuby && self->currentTextBlock) {
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (self->rubySegmentStartWordIndex >= 0 && currentWordCount > self->rubySegmentStartWordIndex) {
+        self->rubyBaseSpans.push_back({self->rubySegmentStartWordIndex, currentWordCount});
+        self->rubySegmentStartWordIndex = currentWordCount;
+      }
+      self->inRubyBaseTag = true;
+      self->rubyBaseTagStartWordIndex = currentWordCount;
+    }
     // Like <ruby>, <rb> bypasses generic inline style handling. This lets an
     // EPUB style either the complete ruby base or one part of a multi-rb base.
     if (cssStyle.hasFontWeight() || cssStyle.hasFontStyle() || cssStyle.hasTextDecoration()) {
@@ -1177,6 +1197,14 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   if (strcmp(name, "rt") == 0) {
     // <rt> is ruby annotation text.
     self->flushPartWordBuffer();
+    if (self->inRuby && self->currentTextBlock) {
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (self->rubySegmentStartWordIndex >= 0 && currentWordCount > self->rubySegmentStartWordIndex) {
+        self->rubyBaseSpans.push_back({self->rubySegmentStartWordIndex, currentWordCount});
+        self->rubySegmentStartWordIndex = currentWordCount;
+      }
+    }
+    self->rubyTextBuffer.clear();
     self->collectingRubyText = true;
     self->depth += 1;
     return;
@@ -1534,8 +1562,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         const int blockFontId = blockStyle.fontId != 0 ? blockStyle.fontId : self->fontId;
         const int parentFontId = self->effectiveInlineFontId != 0 ? self->effectiveInlineFontId : blockFontId;
         const float parentEm = static_cast<float>(self->renderer.getFontAscenderSize(parentFontId));
-        const float targetEm = parentEm * std::clamp(cssFontScale(cssStyle.fontSize, parentEm),
-                                                     MIN_CSS_FONT_SCALE, MAX_CSS_FONT_SCALE);
+        const float targetEm =
+            parentEm * std::clamp(cssFontScale(cssStyle.fontSize, parentEm), MIN_CSS_FONT_SCALE, MAX_CSS_FONT_SCALE);
         int closestFontId = blockFontId;
         float closestDistance =
             std::abs(static_cast<float>(self->renderer.getFontAscenderSize(blockFontId)) - targetEm);
@@ -1952,12 +1980,25 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
   // elements must not decrement it a second time: doing so prevents an
   // enclosing inline element such as <b> from finding its style-stack entry.
   if (strcmp(name, "rt") == 0) {
+    if (self->inRuby && self->collectingRubyText) {
+      self->rubyRtTexts.push_back(std::move(self->rubyTextBuffer));
+      self->rubyTextBuffer.clear();
+    }
     self->collectingRubyText = false;
     return;
   }
 
   if (strcmp(name, "rb") == 0) {
     self->flushPartWordBuffer();
+    if (self->inRuby && self->inRubyBaseTag && self->currentTextBlock) {
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (self->rubyBaseTagStartWordIndex >= 0 && currentWordCount > self->rubyBaseTagStartWordIndex) {
+        self->rubyBaseSpans.push_back({self->rubyBaseTagStartWordIndex, currentWordCount});
+      }
+      self->rubySegmentStartWordIndex = currentWordCount;
+      self->inRubyBaseTag = false;
+      self->rubyBaseTagStartWordIndex = -1;
+    }
     if (!self->inlineStyleStack.empty() && self->inlineStyleStack.back().rubyBaseTagStyle) {
       self->inlineStyleStack.pop_back();
       self->updateEffectiveInlineStyle();
@@ -1969,45 +2010,51 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     return;
   }
 
-  if (strcmp(name, "ruby") == 0 && self->inRuby && self->currentTextBlock) {
-    self->flushPartWordBuffer();
+  if (strcmp(name, "ruby") == 0 && self->inRuby) {
+    if (self->currentTextBlock) {
+      self->flushPartWordBuffer();
 
-    const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
-    const int baseWordCount = currentWordCount - self->rubyStartWordIndex;
-
-    if (baseWordCount > 0 && !self->rubyTextBuffer.empty()) {
-      // Count UTF-8 characters in ruby text
-      std::vector<size_t> charOffsets;
-      const char* p = self->rubyTextBuffer.c_str();
-
-      while (*p) {
-        charOffsets.push_back(p - self->rubyTextBuffer.c_str());
-
-        if ((*p & 0x80) == 0) {
-          p += 1;
-        } else if ((*p & 0xE0) == 0xC0) {
-          p += 2;
-        } else if ((*p & 0xF0) == 0xE0) {
-          p += 3;
-        } else {
-          p += 4;
+      const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
+      if (!self->rubyRtTexts.empty()) {
+        if (!self->rubyBaseSpans.empty() && self->rubyBaseSpans.size() == self->rubyRtTexts.size()) {
+          // Monoruby / paired <rb><rt> segments: assign each <rt> to its own
+          // base span so line/column breaks can occur naturally between pairs.
+          for (size_t i = 0; i < self->rubyBaseSpans.size(); ++i) {
+            const auto& span = self->rubyBaseSpans[i];
+            const int baseCount = span.endWord - span.startWord;
+            if (span.startWord >= 0 && baseCount > 0 && span.endWord <= currentWordCount &&
+                !self->rubyRtTexts[i].empty()) {
+              self->currentTextBlock->setRubyForWordAt(static_cast<size_t>(span.startWord), self->rubyRtTexts[i],
+                                                       static_cast<size_t>(baseCount));
+            }
+          }
+        } else if (self->rubyStartWordIndex >= 0) {
+          // Group ruby fallback when <rb> and <rt> counts differ.
+          int groupEnd = currentWordCount;
+          if (!self->rubyBaseSpans.empty() && self->rubyBaseSpans.back().endWord > self->rubyStartWordIndex &&
+              self->rubyBaseSpans.back().endWord <= currentWordCount) {
+            groupEnd = self->rubyBaseSpans.back().endWord;
+          }
+          const int baseWordCount = groupEnd - self->rubyStartWordIndex;
+          std::string combinedRuby;
+          for (const auto& rt : self->rubyRtTexts) combinedRuby += rt;
+          if (baseWordCount > 0 && !combinedRuby.empty()) {
+            self->currentTextBlock->setRubyForWordAt(static_cast<size_t>(self->rubyStartWordIndex), combinedRuby,
+                                                     static_cast<size_t>(baseWordCount));
+          }
         }
       }
-
-      charOffsets.push_back(self->rubyTextBuffer.size());
-      const int rubyCharCount = static_cast<int>(charOffsets.size() - 1);
-
-      // ルビを親文字ごとに分割せず、親文字の先頭にまとめて付ける。
-      // 分割方式だと「スター」が「ス」「タ」のように欠けたり、
-      // 親文字数とのズレで一部ルビが表示されないことがある。
-      self->currentTextBlock->setRubyForWordAt(self->rubyStartWordIndex, self->rubyTextBuffer,
-                                               static_cast<size_t>(baseWordCount));
     }
 
     self->collectingRubyText = false;
     self->inRuby = false;
+    self->inRubyBaseTag = false;
     self->rubyStartWordIndex = -1;
+    self->rubySegmentStartWordIndex = -1;
+    self->rubyBaseTagStartWordIndex = -1;
     self->rubyTextBuffer.clear();
+    self->rubyBaseSpans.clear();
+    self->rubyRtTexts.clear();
 
     if (!self->inlineStyleStack.empty() && self->inlineStyleStack.back().rubyTagStyle) {
       self->inlineStyleStack.pop_back();
@@ -2239,14 +2286,21 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
   }
   const auto* text = pageLine->getBlock().get();
   const int effectiveFontId = (text->getBlockStyle().fontId != 0) ? text->getBlockStyle().fontId : fontId;
-  const int lineHeight = text->maxFontLineHeight(renderer, effectiveFontId) * lineCompression *
-                         text->getBlockStyle().lineHeightMultiplier;
+  const int lineHeight =
+      text->maxFontLineHeight(renderer, effectiveFontId) * lineCompression * text->getBlockStyle().lineHeightMultiplier;
 
   if (verticalMode) {
     // Vertical mode: columns placed right-to-left
     const int columnWidth = lineHeight;
     // Preserve the common quarter-width gutter for ordinary columns.
     const int columnSpacing = columnWidth / 4;
+    // When ruby display is enabled, reserve uniform ruby clearance for the
+    // first column and between all columns so annotated and plain columns keep
+    // identical pitch and consistent right-edge alignment across pages.
+    const int uniformRubyOverflow =
+        TextBlock::rubyFontId != 0 ? TextBlock::getVerticalRubyRightOverflow(renderer, effectiveFontId, columnWidth)
+                                   : 0;
+    const int uniformColumnSpacing = std::max(columnSpacing, uniformRubyOverflow);
 
     if (!currentPage) {
       currentPage.reset(new (std::nothrow) Page());
@@ -2254,21 +2308,23 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
         lowMemoryAbortRequested = true;
         return false;
       }
-      currentPageNextX = viewportWidth - columnWidth;  // start from right edge
+      currentPageNextX = viewportWidth - columnWidth - uniformRubyOverflow;  // start from right edge
+    } else if (currentPage->elements.empty()) {
+      currentPageNextX = viewportWidth - columnWidth - uniformRubyOverflow;
     }
 
-    const auto rubyRightInset = [&]() {
-      if (!text->hasRuby() && !text->hasEmphasis()) return 0;
-      // Ruby is placed on the right of its base. Reserve only the part that
-      // extends beyond the body column. Configured column spacing already
-      // provides clearance between columns, so add only the missing amount;
-      // the first column still has to clear the physical page edge entirely.
-      const int overflow = text->annotationRightOverflow(renderer, effectiveFontId, columnWidth);
-      if (!currentPage || currentPage->elements.empty()) return overflow;
-      return std::max(0, overflow - columnSpacing);
+    const int actualOverflow = (text->hasRuby() || text->hasEmphasis())
+                                   ? text->annotationRightOverflow(renderer, effectiveFontId, columnWidth)
+                                   : 0;
+    const auto extraAnnotationInset = [&]() {
+      if (actualOverflow <= 0) return 0;
+      if (!currentPage || currentPage->elements.empty()) {
+        return std::max(0, actualOverflow - uniformRubyOverflow);
+      }
+      return std::max(0, actualOverflow - uniformColumnSpacing);
     };
 
-    int columnX = currentPageNextX - rubyRightInset();
+    int columnX = currentPageNextX - extraAnnotationInset();
     if (columnX < 0) {
       // Page full — emit and start new page
       completeCurrentPage();
@@ -2277,8 +2333,8 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
         lowMemoryAbortRequested = true;
         return false;
       }
-      currentPageNextX = viewportWidth - columnWidth;
-      columnX = currentPageNextX - rubyRightInset();
+      currentPageNextX = viewportWidth - columnWidth - uniformRubyOverflow;
+      columnX = currentPageNextX - extraAnnotationInset();
     }
 
     // Track cumulative words for footnote assignment
@@ -2293,9 +2349,16 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     // Column x-position, y=0 (column starts at top)
     pageLine->xPos = static_cast<int16_t>(columnX);
     currentPage->elements.push_back(std::move(pageLine));
-    currentPageNextX = columnX - (columnWidth + columnSpacing);
+    currentPageNextX = columnX - (columnWidth + uniformColumnSpacing);
   } else {
-    // Horizontal mode: lines placed top-to-bottom (existing logic)
+    // Horizontal mode: lines placed top-to-bottom
+    const int bodyLineHeight = renderer.getLineHeight(effectiveFontId);
+    const int uniformRubyTopInset =
+        TextBlock::rubyFontId != 0 ? TextBlock::getHorizontalRubyTopInset(renderer, effectiveFontId) : 0;
+    const int uniformStep = std::max(lineHeight, bodyLineHeight + uniformRubyTopInset);
+    const int actualRequiredBodyY =
+        (text->hasRuby() || text->hasEmphasis()) ? text->annotationTopInset(renderer, effectiveFontId) : 0;
+
     if (!currentPage) {
       currentPage.reset(new (std::nothrow) Page());
       if (!currentPage) {
@@ -2306,25 +2369,26 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     }
 
     int rubyTopInset = 0;
-    if (text->hasRuby() || text->hasEmphasis()) {
-      const int requiredBodyY = text->annotationTopInset(renderer, effectiveFontId);
-      const bool followsImage =
-          !currentPage->elements.empty() && currentPage->elements.back()->getTag() == TAG_PageImage;
-      // Configured line spacing already contributes leading between body
-      // lines. An image provides no text leading, so the following annotated
-      // line must reserve its full ruby/emphasis clearance above the body.
-      if (currentPage->elements.empty()) {
-        rubyTopInset = std::max(0, requiredBodyY - currentPageNextY);
-      } else if (followsImage) {
-        rubyTopInset = requiredBodyY + 2;
-      } else {
-        const int bodyLineHeight = renderer.getLineHeight(effectiveFontId);
-        const int existingLeading = std::max(0, lineHeight - bodyLineHeight);
-        rubyTopInset = std::max(0, requiredBodyY - existingLeading);
-      }
+    const bool followsNonText =
+        !currentPage->elements.empty() && currentPage->elements.back()->getTag() != TAG_PageLine;
+    if (currentPage->elements.empty()) {
+      // Reserve uniform top clearance on the first line when ruby is enabled so
+      // pages start at a consistent Y whether or not the first line has ruby.
+      rubyTopInset = std::max(0, std::max(uniformRubyTopInset, actualRequiredBodyY) - currentPageNextY);
+    } else if (followsNonText) {
+      // Images and tables provide no text leading, so reserve full annotation clearance.
+      const int required = std::max(uniformRubyTopInset, actualRequiredBodyY);
+      rubyTopInset = required > 0 ? required + 2 : 0;
+    } else if (actualRequiredBodyY > 0) {
+      // Normal lines advance by uniformStep, which already includes at least
+      // uniformRubyTopInset of leading; add extra inset only when combined
+      // emphasis+ruby exceeds that uniform leading.
+      const int existingLeading = std::max(0, uniformStep - bodyLineHeight);
+      rubyTopInset = std::max(0, actualRequiredBodyY - existingLeading);
     }
 
-    if (currentPageNextY + rubyTopInset + lineHeight > viewportHeight) {
+    const int lineFitHeight = TextBlock::rubyFontId != 0 ? std::max(lineHeight, bodyLineHeight) : lineHeight;
+    if (currentPageNextY + rubyTopInset + lineFitHeight > viewportHeight) {
       completeCurrentPage();
       currentPage.reset(new (std::nothrow) Page());
       if (!currentPage) {
@@ -2332,7 +2396,7 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
         return false;
       }
       currentPageNextY = 0;
-      rubyTopInset = (text->hasRuby() || text->hasEmphasis()) ? text->annotationTopInset(renderer, effectiveFontId) : 0;
+      rubyTopInset = std::max(uniformRubyTopInset, actualRequiredBodyY);
     }
 
     // Track cumulative words for footnote assignment
@@ -2348,7 +2412,7 @@ bool ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line) {
     pageLine->xPos = xOffset;
     pageLine->yPos = static_cast<int16_t>(currentPageNextY + rubyTopInset);
     currentPage->elements.push_back(std::move(pageLine));
-    currentPageNextY += rubyTopInset + lineHeight;
+    currentPageNextY += rubyTopInset + uniformStep;
   }
   return !lowMemoryAbortRequested;
 }
@@ -2484,8 +2548,7 @@ void ChapterHtmlSlimParser::flushTableAsGrid() {
       textBytes += row.cells[col].text.size();
     }
     // Each UTF-8 byte can become a separate line with vector and string overhead.
-    if (textBytes > (SIZE_MAX - 4096) / 48 ||
-        !LayoutMemory::admit(textBytes * 48 + 4096, "table row wrapping")) {
+    if (textBytes > (SIZE_MAX - 4096) / 48 || !LayoutMemory::admit(textBytes * 48 + 4096, "table row wrapping")) {
       lowMemoryAbortRequested = true;
       return;
     }
@@ -2534,10 +2597,10 @@ void ChapterHtmlSlimParser::flushTableAsGrid() {
         }
       }
       const int16_t rowHeight = static_cast<int16_t>(count * lineH + descenderExtra + CELL_PADDING * 2);
-      auto block = std::unique_ptr<TableRowBlock>(new (std::nothrow) TableRowBlock(
-          std::move(segmentLines), headers, layout, rowHeight,
-          (rowIdx == 0 && offset == 0) || currentPage->elements.empty(),
-          rowIdx == numRows - 1 && offset + count == maxLinesInRow));
+      auto block = std::unique_ptr<TableRowBlock>(
+          new (std::nothrow) TableRowBlock(std::move(segmentLines), headers, layout, rowHeight,
+                                           (rowIdx == 0 && offset == 0) || currentPage->elements.empty(),
+                                           rowIdx == numRows - 1 && offset + count == maxLinesInRow));
       if (!block) {
         lowMemoryAbortRequested = true;
         return;
@@ -2573,8 +2636,8 @@ void ChapterHtmlSlimParser::makePages() {
   const uint16_t effectiveWidth =
       (horizontalInset < viewportWidth) ? static_cast<uint16_t>(viewportWidth - horizontalInset) : viewportWidth;
   const int layoutFontId = (blockStyle.fontId != 0) ? blockStyle.fontId : fontId;
-  const int lineHeight = currentTextBlock->maxFontLineHeight(renderer, layoutFontId) * lineCompression *
-                         blockStyle.lineHeightMultiplier;
+  const int lineHeight =
+      currentTextBlock->maxFontLineHeight(renderer, layoutFontId) * lineCompression * blockStyle.lineHeightMultiplier;
 
   const auto discardExplicitBlankLine = [&]() {
     if (verticalMode) {

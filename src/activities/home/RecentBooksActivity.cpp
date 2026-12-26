@@ -35,17 +35,6 @@ constexpr UIIcon HISTORY_MENU_ICONS[] = {UIIcon::Recent, UIIcon::Library};
 
 bool usesCompactMeterLayout() { return gpio.deviceIsX3() || gpio.deviceIsX4Classic(); }
 
-Epub::CacheGenerationStatus fromCachedBookStatus(const CachedBookStatus status) {
-  switch (status) {
-    case CachedBookStatus::Resumable:
-      return Epub::CacheGenerationStatus::Resumable;
-    case CachedBookStatus::Complete:
-      return Epub::CacheGenerationStatus::Complete;
-    default:
-      return Epub::CacheGenerationStatus::NotGenerated;
-  }
-}
-
 std::string formatDuration(const uint32_t seconds) {
   const uint32_t hours = seconds / 3600;
   const uint32_t minutes = (seconds % 3600) / 60;
@@ -134,7 +123,7 @@ void RecentBooksActivity::loadRecentBooks() {
   bookStatuses.clear();
   bookCacheStatuses.clear();
   bookDetailsLoaded.clear();
-  loadBookListStatusIndex("/.crosspoint", bookListStatusIndex);
+  getReadingStatusCacheEntries("/.crosspoint", readingStatusCacheEntries);
   const auto& books = READING_HISTORY.getBooks();
   recentBooks.reserve(books.size());
   bookStatuses.reserve(books.size());
@@ -156,15 +145,12 @@ void RecentBooksActivity::loadVisibleBookDetails(const int pageStart, const int 
     if (bookDetailsLoaded[index]) continue;
     const auto& book = recentBooks[index];
     if (FsHelpers::hasEpubExtension(book.path)) {
-      ReadingStatus indexedReadingStatus = ReadingStatus::Unread;
-      CachedBookStatus indexedCacheStatus = CachedBookStatus::Unknown;
-      static const std::vector<std::string> unusedCacheEntries;
-      if (getBookListStatusFromIndex(book.path, unusedCacheEntries, bookListStatusIndex, indexedReadingStatus,
-                                     indexedCacheStatus) &&
-          indexedCacheStatus != CachedBookStatus::Unknown) {
-        bookCacheStatuses[index] = fromCachedBookStatus(indexedCacheStatus);
-      } else {
+      // Verify against the actual cache directory on SD so cleared or externally
+      // removed caches never show stale status from book-list-status.bin.
+      if (hasBookCacheEntry(book.path, readingStatusCacheEntries)) {
         bookCacheStatuses[index] = Epub(book.path, "/.crosspoint").getCacheGenerationStatus();
+      } else {
+        bookCacheStatuses[index] = Epub::CacheGenerationStatus::NotGenerated;
       }
     }
     bookDetailsLoaded[index] = true;
@@ -191,7 +177,7 @@ void RecentBooksActivity::onExit() {
   bookStatuses.clear();
   bookCacheStatuses.clear();
   bookDetailsLoaded.clear();
-  bookListStatusIndex.clear();
+  readingStatusCacheEntries.clear();
   finishedBooks.clear();
   booksLoaded = false;
   meterSummaryLoaded = false;

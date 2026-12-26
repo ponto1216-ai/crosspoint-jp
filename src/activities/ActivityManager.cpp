@@ -190,7 +190,8 @@ void ActivityManager::goToRecentBooks() {
 }
 
 void ActivityManager::goToReader(std::string path) {
-  ensureSdFontLoaded();
+  // Defer SD font loading to EpubReaderActivity/TxtReaderActivity so vertical
+  // books do not load and immediately unload the horizontal font first.
   replaceActivity(std::make_unique<ReaderActivity>(renderer, mappedInput, std::move(path)));
 }
 

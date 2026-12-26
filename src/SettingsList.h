@@ -96,13 +96,13 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
   std::vector<SettingInfo> v = {
       // --- Display ---
       SettingInfo::Enum(StrId::STR_SLEEP_SCREEN, &CrossPointSettings::sleepScreen,
-                        {StrId::STR_DARK, StrId::STR_LIGHT, StrId::STR_CUSTOM, StrId::STR_COVER, StrId::STR_NONE_OPT,
+                        {StrId::STR_DARK, StrId::STR_LIGHT, StrId::STR_CUSTOM, StrId::STR_COVER, StrId::STR_SLEEP_BLANK,
                          StrId::STR_COVER_CUSTOM, StrId::STR_TRANSPARENT_CUSTOM},
                         "sleepScreen", StrId::STR_CAT_DISPLAY),
       SettingInfo::Enum(StrId::STR_SLEEP_COVER_MODE, &CrossPointSettings::sleepScreenCoverMode,
                         {StrId::STR_FIT, StrId::STR_CROP}, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY),
       SettingInfo::Enum(StrId::STR_SLEEP_COVER_FILTER, &CrossPointSettings::sleepScreenCoverFilter,
-                        {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_INVERTED},
+                        {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_FILTER_INVERTED},
                         "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY),
       // --- RTC (X3 only) ---
       SettingInfo::Toggle(StrId::STR_RTC_ENABLED, &CrossPointSettings::rtcEnabled, "rtcEnabled", StrId::STR_CAT_RTC),
@@ -195,8 +195,8 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         const auto insertIndex = static_cast<size_t>(std::distance(v.begin(), it)) + 1;
         v.insert(v.begin() + insertIndex,
                  SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
-                                   {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED}, "tiltPageTurn",
-                                   StrId::STR_CAT_CONTROLS));
+                                   {StrId::STR_STATE_OFF, StrId::STR_TILT_NORMAL, StrId::STR_TILT_INVERTED},
+                                   "tiltPageTurn", StrId::STR_CAT_CONTROLS));
         break;
       }
     }

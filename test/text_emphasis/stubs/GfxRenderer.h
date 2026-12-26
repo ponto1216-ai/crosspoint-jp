@@ -30,6 +30,9 @@ class GfxRenderer {
   int getFontAscenderSize(int id) const { return getLineHeight(id); }
   int sidewaysTextVerticalOffset = 0;
   const char* sidewaysFontPath = "NotoSerifJp";
+  bool isBizudFont(int) const {
+    return sidewaysFontPath != nullptr && std::strstr(sidewaysFontPath, "BIZUD") != nullptr;
+  }
   int getSidewaysTextVerticalOffset(int, const char* text) const {
     return VerticalTextUtils::sidewaysTextVerticalOffset(sidewaysFontPath, text, sidewaysTextVerticalOffset * 3);
   }

@@ -173,6 +173,54 @@ size_t adjustHorizontalKinsokuBreak(const WordContainer& words, const std::vecto
   return breakAt;
 }
 
+// Choose a UTF-8 byte offset at which to split a group ruby string when its
+// multi-character base straddles a line or column break. Splits proportionally
+// to the base character count while avoiding ruby kinsoku violations (such as
+// breaking before small kana, prolonged sound marks, middle dots, or voicing
+// marks) and never splits ASCII alphabetic ruby words.
+size_t chooseRubySplitByteOffset(const std::string& ruby, const size_t prefixBaseCount, const size_t totalBaseCount) {
+  if (ruby.empty() || prefixBaseCount == 0 || prefixBaseCount >= totalBaseCount || totalBaseCount < 2) return 0;
+  if (VerticalTextUtils::isAsciiAlphabeticWord(ruby.c_str())) return 0;
+
+  constexpr size_t MAX_RUBY_CHARS = 64;
+  size_t offsets[MAX_RUBY_CHARS + 1];
+  uint32_t cps[MAX_RUBY_CHARS];
+  size_t charCount = 0;
+
+  const auto* base = reinterpret_cast<const unsigned char*>(ruby.c_str());
+  const auto* p = base;
+  while (*p) {
+    if (charCount >= MAX_RUBY_CHARS) return 0;
+    offsets[charCount] = static_cast<size_t>(p - base);
+    const uint32_t cp = utf8NextCodepoint(&p);
+    if (cp == 0) break;
+    cps[charCount++] = cp;
+  }
+  offsets[charCount] = static_cast<size_t>(p - base);
+
+  if (charCount < 2) return 0;
+
+  auto isValidSplit = [&](const size_t idx) -> bool {
+    if (idx == 0 || idx >= charCount) return false;
+    const uint32_t prevCp = cps[idx - 1];
+    const uint32_t nextCp = cps[idx];
+    if (VerticalTextUtils::isKinsokuHead(nextCp) || utf8IsJapaneseVoicingMark(nextCp)) return false;
+    if (VerticalTextUtils::isKinsokuTail(prevCp)) return false;
+    if (VerticalTextUtils::isKinsokuInseparablePair(prevCp, nextCp)) return false;
+    return true;
+  };
+
+  const size_t target =
+      std::clamp<size_t>((charCount * prefixBaseCount + totalBaseCount / 2) / totalBaseCount, 1, charCount - 1);
+  if (isValidSplit(target)) return offsets[target];
+
+  for (size_t delta = 1; delta <= 2; ++delta) {
+    if (target > delta && isValidSplit(target - delta)) return offsets[target - delta];
+    if (target + delta < charCount && isValidSplit(target + delta)) return offsets[target + delta];
+  }
+  return 0;
+}
+
 }  // namespace
 
 void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle, const bool underline,
@@ -326,8 +374,8 @@ void ParsedText::prewarmInlineFonts(const GfxRenderer& renderer, int blockFontId
     for (size_t j = i; j < wordFontIds.size(); ++j) {
       if (wordFontIds[j] != id || text.size() + words[j].size() > MAX_SD_FONT_PREWARM_TEXT_BYTES) continue;
       text += words[j];
-      styleMask |= static_cast<uint8_t>(1u << (static_cast<uint8_t>(wordStyles[j]) &
-                                               static_cast<uint8_t>(EpdFontFamily::BOLD_ITALIC)));
+      styleMask |= static_cast<uint8_t>(
+          1u << (static_cast<uint8_t>(wordStyles[j]) & static_cast<uint8_t>(EpdFontFamily::BOLD_ITALIC)));
     }
     if (!text.empty()) renderer.ensureSdCardFontReady(id, text.c_str(), styleMask);
   }
@@ -519,8 +567,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     size_t previousEnd = 0;
     int previousRightOverhang = 0;
     for (size_t start = 0; start < words.size(); ++start) {
-      if (start >= rubyTexts.size() || rubyTexts[start].empty() ||
-          TextBlock::isRubyContinuation(rubyTexts[start]))
+      if (start >= rubyTexts.size() || rubyTexts[start].empty() || TextBlock::isRubyContinuation(rubyTexts[start]))
         continue;
       size_t end = start + 1;
       while (end < words.size() && end < rubyTexts.size() && TextBlock::isRubyContinuation(rubyTexts[end])) ++end;
@@ -555,23 +602,30 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
     wordIsCjkVec.push_back(isSingleCjkWord(w));
   }
 
+  std::vector<RubySplitPlan> rubySplits;
   std::vector<size_t> lineBreakIndices;
   if (hyphenationEnabled) {
-    lineBreakIndices =
-        computeHyphenatedLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec, wordIsCjkVec);
+    lineBreakIndices = computeHyphenatedLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec,
+                                                   wordIsCjkVec, rubySplits);
   } else {
     lineBreakIndices =
-        computeLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec, wordIsCjkVec);
+        computeLineBreaks(renderer, fontId, pageWidth, spaceWidth, wordWidths, continuesVec, wordIsCjkVec, rubySplits);
   }
   if (layoutFailed_ || lineBreakIndices.empty()) return;
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
 
   size_t consumed = 0;
   for (size_t i = 0; i < lineCount; ++i) {
-    extractLine(i, pageWidth, spaceWidth, wordWidths, continuesVec, wordIsCjkVec, lineBreakIndices, processLine,
-                renderer, fontId);
+    extractLine(i, pageWidth, spaceWidth, wordWidths, continuesVec, wordIsCjkVec, lineBreakIndices, rubySplits,
+                processLine, renderer, fontId);
     if (layoutFailed_) break;
     consumed = lineBreakIndices[i];
+    for (const auto& split : rubySplits) {
+      if (split.splitAt == consumed) {
+        if (split.splitAt < rubyTexts.size()) rubyTexts[split.splitAt] = split.secondRuby;
+        if (split.splitAt < wordContinues.size()) wordContinues[split.splitAt] = false;
+      }
+    }
   }
 
   // Only accepted lines are consumed, including when a later line fails.
@@ -942,12 +996,14 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
       continue;
     wordHeights[i - 1] -= ellipsisDigitTightening;
   }
-  // In a plain vertical punctuation pair, the full cells of 。 and a corner
-  // bracket leave an overly wide visible gap. Shorten only the advance after
-  // 。; keep both glyphs in separate cells and retain three eighths of an em.
+  // In a plain vertical punctuation pair, the full cells of 。 and a bracket
+  // leave an overly wide visible gap. Shorten only the advance after 。; keep
+  // both glyphs in separate cells and retain three eighths of an em.
   const int punctuationPairTightening = std::max(1, cjkCharAdvance * 5 / 8);
   for (size_t i = 1; i < words.size(); ++i) {
-    if (words[i - 1] != "。" || (words[i] != "」" && words[i] != "「") || wordStyles[i - 1] != wordStyles[i] ||
+    const bool followedByTightBracket = words[i] == "」" || words[i] == "「" || words[i] == "』" || words[i] == "『" ||
+                                        words[i] == "）" || words[i] == "（";
+    if (words[i - 1] != "。" || !followedByTightBracket || wordStyles[i - 1] != wordStyles[i] ||
         wordHeights[i - 1] <= punctuationPairTightening || (i < wordSpaceBefore.size() && wordSpaceBefore[i]) ||
         (i - 1 < wordVerticalBehaviors.size() &&
          wordVerticalBehaviors[i - 1] != VerticalTextUtils::VerticalBehavior::Upright) ||
@@ -970,18 +1026,26 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
     }
   }
   // ルビを含めた「列に収まるか判定用」の高さ。
-  // 本文のY送りには使わない。
+  // 本文のY送りには使わない。熟語ルビ（複数文字の親文字）では親文字スパン全体の
+  // 高さと比較し、ルビが親文字を超える余剰分だけをグループ末尾文字へ載せることで、
+  // 1文字目での過剰な早期改行を防ぐ。
   std::vector<uint16_t> rubyFitHeights;
 
   if (hasAnyRuby) {
     if (!admitLayout(LayoutMemory::multiply(words.size(), sizeof(uint16_t)), "ruby heights")) return;
-    rubyFitHeights.reserve(words.size());
+    rubyFitHeights.assign(wordHeights.begin(), wordHeights.end());
 
     for (size_t i = 0; i < words.size(); i++) {
-      uint16_t fitHeight = wordHeights[i];
-
       if (TextBlock::rubyFontId != 0 && i < rubyTexts.size() && !rubyTexts[i].empty() &&
           !TextBlock::isRubyContinuation(rubyTexts[i])) {
+        size_t groupEnd = i;
+        int baseSpanHeight = wordHeights[i];
+        while (groupEnd + 1 < words.size() && groupEnd + 1 < rubyTexts.size() &&
+               TextBlock::isRubyContinuation(rubyTexts[groupEnd + 1])) {
+          ++groupEnd;
+          baseSpanHeight += wordHeights[groupEnd];
+        }
+
         // Match the rendered annotation: Latin ruby is rotated as one phrase;
         // other ruby advances vertically using the active font's glyph widths.
         const int rubyFontId = TextBlock::rubyFontId;
@@ -990,10 +1054,12 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
                                       ? renderer.getTextAdvanceX(rubyFontId, ruby, EpdFontFamily::REGULAR)
                                       : renderer.getTextAdvanceYVertical(rubyFontId, ruby, EpdFontFamily::REGULAR);
         const int rubyHeight = std::max(renderer.getLineHeight(rubyFontId), naturalHeight);
-        fitHeight = static_cast<uint16_t>(std::min<int>(UINT16_MAX, std::max<int>(fitHeight, rubyHeight)));
+        const int overhang = std::max(0, rubyHeight - baseSpanHeight);
+        if (overhang > 0) {
+          rubyFitHeights[groupEnd] =
+              static_cast<uint16_t>(std::min<int>(UINT16_MAX, static_cast<int>(rubyFitHeights[groupEnd]) + overhang));
+        }
       }
-
-      rubyFitHeights.push_back(fitHeight);
     }
   }
 
@@ -1025,33 +1091,76 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
     return utf8NextCodepoint(&p);
   };
 
-  // If an entire column of plain upright text is only a few pixels too long
-  // for a final 、, 。, small kana, or 」, recover those pixels by tightening its cell gaps by
-  // at most one pixel each. This keeps the mark in its own cell and avoids
-  // both a short kinsoku column and the dakuten-like overlap of cell sharing.
+  auto isAdjustableGapBefore = [&](size_t j) -> bool {
+    if (wordHeights[j - 1] == 0) return false;
+    if (j < rubyTexts.size() && TextBlock::isRubyContinuation(rubyTexts[j])) return false;
+    return true;
+  };
+
+  auto countAdjustableGaps = [&](size_t start, size_t endExclusive) -> int {
+    int gaps = 0;
+    for (size_t j = start + 1; j < endExclusive; ++j) {
+      if (isAdjustableGapBefore(j)) ++gaps;
+    }
+    return gaps;
+  };
+
+  auto isCompressibleKinsokuHead = [](uint32_t cp) -> bool {
+    if (VerticalTextUtils::isSmallKana(cp)) return true;
+    switch (cp) {
+      case 0x3001:  // 、
+      case 0x3002:  // 。
+      case 0xFF0C:  // ，
+      case 0xFF0E:  // ．
+      case 0x300D:  // 」
+      case 0x300F:  // 』
+      case 0xFF09:  // ）
+      case 0x3011:  // 】
+      case 0x3015:  // 〕
+      case 0x300B:  // 》
+      case 0x3009:  // 〉
+      case 0xFF3D:  // ］
+      case 0xFF5D:  // ｝
+      case 0xFF01:  // ！
+      case 0xFF1F:  // ？
+      case 0x30FC:  // ー
+      case 0x30FB:  // ・
+      case 0x3005:  // 々
+      case 0x309D:  // ゝ
+      case 0x309E:  // ゞ
+      case 0x30FD:  // ヽ
+      case 0x30FE:  // ヾ
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  // If a vertical column of Japanese glyph cells is only a few pixels too long
+  // for a trailing kinsoku-head mark (punctuation, closing brackets, small kana,
+  // prolonged mark, etc.), recover those pixels by tightening adjustable cell
+  // gaps by at most 1 px each. Keep ruby base groups intact and allow ruby/
+  // emphasis on non-final tokens so real Japanese prose benefits from compression.
   auto kinsokuCellCompression = [&](size_t index, size_t columnStart, int y, uint16_t fitHeight) -> int {
     if (index <= columnStart || y > columnHeight || y + fitHeight <= columnHeight) return 0;
     const int deficit = y + fitHeight - columnHeight;
-    if (deficit > static_cast<int>(index - columnStart)) return 0;
     const uint32_t cp = firstCodepoint(words[index]);
-    const bool closingQuote = cp == 0x300D;
-    if ((cp != 0x3001 && cp != 0x3002 && !VerticalTextUtils::isSmallKana(cp) && !closingQuote) ||
-        words[index].size() != 3)
-      return 0;
+    if (!isCompressibleKinsokuHead(cp)) return 0;
+    if (index < rubyTexts.size() && !rubyTexts[index].empty()) return 0;
+
     for (size_t j = columnStart; j <= index; ++j) {
+      if (words[j] == INLINE_IMAGE_MARKER) return 0;
       const uint32_t columnCp = firstCodepoint(words[j]);
-      // A quoted sentence may contain its opening 「 in the same column.
-      // Both brackets have dedicated vertical cells; retain the plain-text
-      // safety gate for every other non-upright character.
-      const bool quoteCell = closingQuote && (columnCp == 0x300C || columnCp == 0x300D);
-      if (words[j].size() != 3 || (!VerticalTextUtils::isUprightInVertical(columnCp) && !quoteCell) ||
+      if (!VerticalTextUtils::isVerticalGlyphCell(columnCp) ||
           (j < wordVerticalBehaviors.size() &&
            wordVerticalBehaviors[j] != VerticalTextUtils::VerticalBehavior::Upright) ||
-          wordStyles[j] != wordStyles[index] || (j < rubyTexts.size() && !rubyTexts[j].empty()) ||
-          (j < emphasis.size() && emphasis[j] != TextEmphasis::None) ||
-          (j < wordSpaceBefore.size() && wordSpaceBefore[j]))
+          wordStyles[j] != wordStyles[index] || (j < wordSpaceBefore.size() && wordSpaceBefore[j]))
         return 0;
     }
+
+    const int gaps = countAdjustableGaps(columnStart, index + 1);
+    const int maxCompress = gaps >= 12 ? std::min(cjkCharAdvance, gaps * 2) : gaps;
+    if (gaps <= 0 || deficit > maxCompress) return 0;
     return deficit;
   };
 
@@ -1060,7 +1169,30 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
   if (!admitLayout(LayoutMemory::multiply(words.size(), sizeof(size_t)), "column breaks")) return;
   std::vector<size_t> columnEnds;
   columnEnds.reserve(words.size());
+  std::vector<RubySplitPlan> rubySplits;
   {
+    auto isActiveRubyContinuation = [&](const size_t idx) -> bool {
+      if (idx >= rubyTexts.size() || !TextBlock::isRubyContinuation(rubyTexts[idx])) return false;
+      for (const auto& split : rubySplits) {
+        if (split.splitAt == idx) return false;
+      }
+      return true;
+    };
+    auto activeRubyAt = [&](const size_t idx) -> const std::string& {
+      for (auto it = rubySplits.rbegin(); it != rubySplits.rend(); ++it) {
+        if (it->splitAt == idx) return it->secondRuby;
+      }
+      return rubyTexts[idx];
+    };
+    auto measureVerticalRubyHeight = [&](const char* ruby) -> int {
+      if (TextBlock::rubyFontId == 0 || ruby == nullptr || *ruby == '\0') return 0;
+      const int rubyFontId = TextBlock::rubyFontId;
+      const int naturalHeight = VerticalTextUtils::isAsciiAlphabeticWord(ruby)
+                                    ? renderer.getTextAdvanceX(rubyFontId, ruby, EpdFontFamily::REGULAR)
+                                    : renderer.getTextAdvanceYVertical(rubyFontId, ruby, EpdFontFamily::REGULAR);
+      return std::max(renderer.getLineHeight(rubyFontId), naturalHeight);
+    };
+
     size_t columnStart = 0;
     int currentY = verticalIndent;
     for (size_t i = 0; i < words.size(); i++) {
@@ -1091,30 +1223,139 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
       }
       if (currentY + fitHeight + sidewaysTailGuard > columnHeight && i > columnStart) {
         size_t breakAt = i;
-        // Kinsoku-head pullback (e.g., closing brackets, small kana cannot start a column)
-        while (breakAt > columnStart + 1 && VerticalTextUtils::isKinsokuHead(firstCodepoint(words[breakAt]))) {
-          breakAt--;
+        bool didSplitRuby = false;
+
+        // Balanced group-ruby splitting: when a 3+ char ruby group (or a 2-char
+        // group that would leave >= 2 cells empty) straddles a column break,
+        // split both base and ruby proportionally at a valid kinsoku boundary.
+        if (hasAnyRuby) {
+          size_t targetContIdx = 0;
+          size_t maxSplitAt = 0;
+          if (isActiveRubyContinuation(i)) {
+            targetContIdx = i;
+            maxSplitAt = i;
+          } else if (i > columnStart + 1 && isActiveRubyContinuation(i - 1) &&
+                     VerticalTextUtils::isKinsokuHead(firstCodepoint(words[i]))) {
+            targetContIdx = i - 1;
+            maxSplitAt = i - 1;
+          }
+
+          if (targetContIdx > 0) {
+            size_t rubyStart = targetContIdx;
+            while (rubyStart > columnStart && isActiveRubyContinuation(rubyStart)) {
+              --rubyStart;
+            }
+            size_t rubyEnd = targetContIdx;
+            while (rubyEnd + 1 < words.size() && isActiveRubyContinuation(rubyEnd + 1)) {
+              ++rubyEnd;
+            }
+            const size_t groupLen = rubyEnd - rubyStart + 1;
+            maxSplitAt = std::min(maxSplitAt, rubyEnd);
+
+            bool hasInlineImg = false;
+            for (size_t j = rubyStart; j <= rubyEnd; ++j) {
+              if (words[j] == INLINE_IMAGE_MARKER) {
+                hasInlineImg = true;
+                break;
+              }
+            }
+
+            if (!hasInlineImg && !isActiveRubyContinuation(rubyStart) && rubyStart < rubyTexts.size() &&
+                groupLen >= 2 && maxSplitAt > rubyStart) {
+              const std::string& groupRuby = activeRubyAt(rubyStart);
+              int groupStartY = currentY;
+              for (size_t j = rubyStart; j < i; ++j) {
+                groupStartY -= wordHeights[j];
+              }
+              const int remainingAtGroupStart = columnHeight - groupStartY;
+              const bool allowRubySplit =
+                  groupLen >= 3 ||
+                  (groupLen == 2 && (rubyStart == columnStart || remainingAtGroupStart >= cjkCharAdvance * 2));
+
+              if (allowRubySplit && !groupRuby.empty() && !TextBlock::isRubyContinuation(groupRuby)) {
+                for (size_t splitAt = maxSplitAt; splitAt > rubyStart; --splitAt) {
+                  if (wordHeights[splitAt] == 0) continue;
+                  const uint32_t nextCp = firstCodepoint(words[splitAt]);
+                  const uint32_t prevCp = lastCodepoint(words[splitAt - 1]);
+                  if (VerticalTextUtils::isKinsokuHead(nextCp) || VerticalTextUtils::isKinsokuTail(prevCp) ||
+                      VerticalTextUtils::isKinsokuInseparablePair(prevCp, nextCp) ||
+                      utf8IsJapaneseVoicingMark(nextCp)) {
+                    continue;
+                  }
+
+                  int firstBaseHeight = 0;
+                  for (size_t j = rubyStart; j < splitAt; ++j) firstBaseHeight += wordHeights[j];
+                  if (groupStartY + firstBaseHeight > columnHeight) continue;
+
+                  const size_t splitByte = chooseRubySplitByteOffset(groupRuby, splitAt - rubyStart, groupLen);
+                  if (splitByte == 0) continue;
+
+                  std::string firstRuby = groupRuby.substr(0, splitByte);
+                  const int firstRubyHeight = measureVerticalRubyHeight(firstRuby.c_str());
+                  if (groupStartY + std::max(firstBaseHeight, firstRubyHeight) > columnHeight) continue;
+
+                  if (!admitLayout(groupRuby.size() + 64, "ruby split")) return;
+                  std::string secondRuby = groupRuby.substr(splitByte);
+
+                  int secondBaseHeight = 0;
+                  for (size_t j = splitAt; j <= rubyEnd; ++j) secondBaseHeight += wordHeights[j];
+                  const int secondRubyHeight = measureVerticalRubyHeight(secondRuby.c_str());
+
+                  const int firstOverhang = std::max(0, firstRubyHeight - firstBaseHeight);
+                  rubyFitHeights[splitAt - 1] = static_cast<uint16_t>(
+                      std::min<int>(UINT16_MAX, static_cast<int>(wordHeights[splitAt - 1]) + firstOverhang));
+                  const int secondOverhang = std::max(0, secondRubyHeight - secondBaseHeight);
+                  rubyFitHeights[rubyEnd] = static_cast<uint16_t>(
+                      std::min<int>(UINT16_MAX, static_cast<int>(wordHeights[rubyEnd]) + secondOverhang));
+
+                  rubySplits.push_back({rubyStart, splitAt, std::move(firstRuby), std::move(secondRuby)});
+                  breakAt = splitAt;
+                  didSplitRuby = true;
+                  break;
+                }
+              }
+            }
+          }
         }
-        // Kinsoku-tail pullback (e.g., opening brackets cannot end a column)
-        if (breakAt > columnStart + 1 && VerticalTextUtils::isKinsokuTail(lastCodepoint(words[breakAt - 1]))) {
-          breakAt--;
+
+        if (!didSplitRuby) {
+          auto keepRubyGroupTogether = [&]() {
+            size_t rubyStart = breakAt;
+            while (rubyStart > columnStart && isActiveRubyContinuation(rubyStart)) {
+              --rubyStart;
+            }
+            if (rubyStart > columnStart) {
+              breakAt = rubyStart;
+            }
+          };
+
+          // Iteratively resolve head/tail/inseparable kinsoku and ruby spans until
+          // the break boundary satisfies all rules simultaneously.
+          keepRubyGroupTogether();
+          bool adjusted;
+          do {
+            adjusted = false;
+            if (breakAt > columnStart + 1 && breakAt < words.size() &&
+                VerticalTextUtils::isKinsokuHead(firstCodepoint(words[breakAt]))) {
+              --breakAt;
+              keepRubyGroupTogether();
+              adjusted = true;
+            }
+            if (breakAt > columnStart + 1 && VerticalTextUtils::isKinsokuTail(lastCodepoint(words[breakAt - 1]))) {
+              --breakAt;
+              keepRubyGroupTogether();
+              adjusted = true;
+            }
+            if (breakAt > columnStart + 1 && breakAt < words.size() &&
+                VerticalTextUtils::isKinsokuInseparablePair(lastCodepoint(words[breakAt - 1]),
+                                                            firstCodepoint(words[breakAt]))) {
+              --breakAt;
+              keepRubyGroupTogether();
+              adjusted = true;
+            }
+          } while (adjusted);
         }
-        // Keep repeated ellipses and dashes together, just as horizontal text does.
-        while (breakAt > columnStart + 1 && breakAt < words.size() &&
-               VerticalTextUtils::isKinsokuInseparablePair(lastCodepoint(words[breakAt - 1]),
-                                                           firstCodepoint(words[breakAt]))) {
-          --breakAt;
-        }
-        // A ruby annotation is positioned over its complete base-text span.
-        // Do not separate that span across two vertical columns.
-        size_t rubyStart = breakAt;
-        while (rubyStart > columnStart && rubyStart < rubyTexts.size() &&
-               TextBlock::isRubyContinuation(rubyTexts[rubyStart])) {
-          rubyStart--;
-        }
-        if (rubyStart > columnStart) {
-          breakAt = rubyStart;
-        }
+
         columnEnds.push_back(breakAt);
         columnStart = breakAt;
         currentY = 0;
@@ -1144,22 +1385,64 @@ void ParsedText::layoutVerticalColumns(const GfxRenderer& renderer, const int fo
     const size_t end = columnEnds[i];
     auto column = prepareBlock(start, end, true);
     if (!column) break;
+    for (const auto& split : rubySplits) {
+      if (split.splitAt == end && split.rubyStart >= start && split.rubyStart < end) {
+        column->rubyTexts[split.rubyStart - start] = split.firstRuby;
+      }
+    }
     int y = isFirstColumn ? verticalIndent : 0;
     int uncompressedEnd = y;
-    for (size_t j = start; j < end; ++j) uncompressedEnd += wordHeights[j];
+    bool hasInlineImage = false;
+    for (size_t j = start; j < end; ++j) {
+      uncompressedEnd += wordHeights[j];
+      if (words[j] == INLINE_IMAGE_MARKER) hasInlineImage = true;
+    }
     const size_t finalWord = end - 1;
     const uint16_t finalFitHeight = hasAnyRuby ? rubyFitHeights[finalWord] : wordHeights[finalWord];
     const int compression =
         kinsokuCellCompression(finalWord, start, uncompressedEnd - wordHeights[finalWord], finalFitHeight);
-    const size_t gaps = finalWord - start;
+    const int adjustableGaps = countAdjustableGaps(start, end);
+
+    // For justified non-final columns (e.g. after a kinsoku pullback leaves
+    // 1-2 cells of slack at the bottom), distribute the remaining slack evenly
+    // across adjustable gaps so column bottoms align cleanly.
+    int expansion = 0;
+    const bool isNonFinalColumn = end < words.size();
+    const bool finalIsSideways = finalWord < wordVerticalBehaviors.size() &&
+                                 wordVerticalBehaviors[finalWord] == VerticalTextUtils::VerticalBehavior::Sideways;
+    if (compression == 0 && isNonFinalColumn && blockStyle.alignment == CssTextAlign::Justify && !hasInlineImage &&
+        !finalIsSideways && adjustableGaps >= 3) {
+      const int fitEnd = uncompressedEnd - wordHeights[finalWord] + finalFitHeight;
+      const int slack = std::min(columnHeight - uncompressedEnd, columnHeight - fitEnd);
+      const int maxExpandPerGap = std::max(1, cjkCharAdvance / 4);
+      if (slack > 0 && slack <= adjustableGaps * maxExpandPerGap) {
+        expansion = slack;
+      }
+    }
+
+    int passedGaps = 0;
     for (size_t j = start; j < end; j++) {
-      const int shift = compression > 0 ? static_cast<int>((j - start) * compression / gaps) : 0;
-      column->wordYpos[j - start] = static_cast<int16_t>(y - shift);
+      if (j > start && isAdjustableGapBefore(j)) {
+        ++passedGaps;
+      }
+      int delta = 0;
+      if (compression > 0 && adjustableGaps > 0) {
+        delta = -static_cast<int>(passedGaps * compression / adjustableGaps);
+      } else if (expansion > 0 && adjustableGaps > 0) {
+        delta = static_cast<int>(passedGaps * expansion / adjustableGaps);
+      }
+      column->wordYpos[j - start] = static_cast<int16_t>(y + delta);
       y += wordHeights[j];
     }
     if (!processColumn(std::move(column))) {
       layoutFailed_ = true;
       break;
+    }
+    for (const auto& split : rubySplits) {
+      if (split.splitAt == end) {
+        if (split.splitAt < rubyTexts.size()) rubyTexts[split.splitAt] = split.secondRuby;
+        if (split.splitAt < wordContinues.size()) wordContinues[split.splitAt] = false;
+      }
     }
     isFirstColumn = false;
     emitStart = end;
@@ -1193,9 +1476,111 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
   return wordWidths;
 }
 
+size_t ParsedText::trySplitHorizontalRubyGroup(const size_t lineStart, const size_t overflowIndex, const int lineWidth,
+                                               const int effectivePageWidth, const int spaceWidth,
+                                               const GfxRenderer& renderer, const std::vector<uint16_t>& wordWidths,
+                                               std::vector<bool>& continuesVec,
+                                               std::vector<RubySplitPlan>& rubySplits) {
+  if (rubyTexts.empty() || overflowIndex <= lineStart || overflowIndex >= words.size()) return 0;
+
+  auto isActiveRubyContinuation = [&](const size_t idx) -> bool {
+    if (idx >= rubyTexts.size() || !TextBlock::isRubyContinuation(rubyTexts[idx])) return false;
+    for (const auto& split : rubySplits) {
+      if (split.splitAt == idx) return false;
+    }
+    return true;
+  };
+  auto activeRubyAt = [&](const size_t idx) -> const std::string& {
+    for (auto it = rubySplits.rbegin(); it != rubySplits.rend(); ++it) {
+      if (it->splitAt == idx) return it->secondRuby;
+    }
+    return rubyTexts[idx];
+  };
+
+  size_t targetContIdx = 0;
+  size_t maxSplitAt = 0;
+  if (isActiveRubyContinuation(overflowIndex)) {
+    targetContIdx = overflowIndex;
+    maxSplitAt = overflowIndex;
+  } else if (overflowIndex > lineStart + 1 && isActiveRubyContinuation(overflowIndex - 1) &&
+             VerticalTextUtils::isKinsokuHead(firstCodepoint(words[overflowIndex]))) {
+    targetContIdx = overflowIndex - 1;
+    maxSplitAt = overflowIndex - 1;
+  }
+  if (targetContIdx == 0) return 0;
+
+  size_t rubyStart = targetContIdx;
+  while (rubyStart > lineStart && isActiveRubyContinuation(rubyStart)) {
+    --rubyStart;
+  }
+  size_t rubyEnd = targetContIdx;
+  while (rubyEnd + 1 < words.size() && isActiveRubyContinuation(rubyEnd + 1)) {
+    ++rubyEnd;
+  }
+  const size_t groupLen = rubyEnd - rubyStart + 1;
+  maxSplitAt = std::min(maxSplitAt, rubyEnd);
+  if (isActiveRubyContinuation(rubyStart) || rubyStart >= rubyTexts.size() || groupLen < 2 || maxSplitAt <= rubyStart) {
+    return 0;
+  }
+
+  for (size_t j = rubyStart; j <= rubyEnd; ++j) {
+    if (words[j] == INLINE_IMAGE_MARKER) return 0;
+  }
+
+  const std::string& groupRuby = activeRubyAt(rubyStart);
+  if (groupRuby.empty() || TextBlock::isRubyContinuation(groupRuby)) return 0;
+
+  int groupStartX = lineWidth;
+  for (size_t j = rubyStart; j < overflowIndex; ++j) {
+    groupStartX -= wordWidths[j];
+  }
+  groupStartX = std::max(0, groupStartX);
+
+  const int baseCharWidth = wordWidths[rubyStart] > 0 ? static_cast<int>(wordWidths[rubyStart]) : spaceWidth * 2;
+  const int remainingAtGroupStart = effectivePageWidth - groupStartX;
+  const bool allowRubySplit =
+      groupLen >= 3 || (groupLen == 2 && (rubyStart == lineStart || remainingAtGroupStart >= baseCharWidth * 2));
+  if (!allowRubySplit) return 0;
+
+  for (size_t splitAt = maxSplitAt; splitAt > rubyStart; --splitAt) {
+    const uint32_t nextCp = firstCodepoint(words[splitAt]);
+    const uint32_t prevCp = lastCodepoint(words[splitAt - 1]);
+    if (VerticalTextUtils::isKinsokuHead(nextCp) || VerticalTextUtils::isKinsokuTail(prevCp) ||
+        VerticalTextUtils::isKinsokuInseparablePair(prevCp, nextCp) || utf8IsJapaneseVoicingMark(nextCp)) {
+      continue;
+    }
+
+    int firstBaseWidth = 0;
+    for (size_t j = rubyStart; j < splitAt; ++j) firstBaseWidth += wordWidths[j];
+    if (groupStartX + firstBaseWidth > effectivePageWidth) continue;
+
+    const size_t splitByte = chooseRubySplitByteOffset(groupRuby, splitAt - rubyStart, groupLen);
+    if (splitByte == 0) continue;
+
+    std::string firstRuby = groupRuby.substr(0, splitByte);
+    if (TextBlock::rubyFontId != 0) {
+      const int firstRubyWidth =
+          renderer.getTextAdvanceX(TextBlock::rubyFontId, firstRuby.c_str(), EpdFontFamily::REGULAR);
+      const int rightOverhang = std::max(0, (firstRubyWidth - firstBaseWidth + 1) / 2);
+      if (firstRubyWidth > effectivePageWidth || groupStartX + firstBaseWidth + rightOverhang > effectivePageWidth) {
+        continue;
+      }
+    }
+
+    if (!admitLayout(groupRuby.size() + 64, "ruby split")) return 0;
+    std::string secondRuby = groupRuby.substr(splitByte);
+    rubySplits.push_back({rubyStart, splitAt, std::move(firstRuby), std::move(secondRuby)});
+    if (splitAt < continuesVec.size()) continuesVec[splitAt] = false;
+    return splitAt;
+  }
+
+  return 0;
+}
+
 std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, const int fontId, const int pageWidth,
                                                   const int spaceWidth, std::vector<uint16_t>& wordWidths,
-                                                  std::vector<bool>& continuesVec, std::vector<bool>& wordIsCjkVec) {
+                                                  std::vector<bool>& continuesVec, std::vector<bool>& wordIsCjkVec,
+                                                  std::vector<RubySplitPlan>& rubySplits) {
   if (words.empty()) {
     return {};
   }
@@ -1254,6 +1639,13 @@ std::vector<size_t> ParsedText::computeLineBreaks(const GfxRenderer& renderer, c
       break;
     }
 
+    if (currentIndex < words.size() && currentIndex > lineStart && !rubyTexts.empty()) {
+      const size_t splitAt = trySplitHorizontalRubyGroup(lineStart, currentIndex, lineWidth, effectivePageWidth,
+                                                         spaceWidth, renderer, wordWidths, continuesVec, rubySplits);
+      if (layoutFailed_) return {};
+      if (splitAt > 0) currentIndex = splitAt;
+    }
+
     currentIndex = adjustHorizontalKinsokuBreak(words, continuesVec, lineStart, currentIndex);
 
     if (layoutFailed_) return {};
@@ -1287,7 +1679,8 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
                                                             const int pageWidth, const int spaceWidth,
                                                             std::vector<uint16_t>& wordWidths,
                                                             std::vector<bool>& continuesVec,
-                                                            std::vector<bool>& wordIsCjkVec) {
+                                                            std::vector<bool>& wordIsCjkVec,
+                                                            std::vector<RubySplitPlan>& rubySplits) {
   const bool isHangingIndent2 = blockStyle.textIndentDefined && blockStyle.textIndent < 0;
   const bool isFirstLineIndent2 = firstLineIndent && blockStyle.textIndent > 0;
   const int effectiveIndent =
@@ -1336,6 +1729,13 @@ std::vector<size_t> ParsedText::computeHyphenatedLineBreaks(const GfxRenderer& r
         ++currentIndex;
       }
       break;
+    }
+
+    if (currentIndex < words.size() && currentIndex > lineStart && !rubyTexts.empty()) {
+      const size_t splitAt = trySplitHorizontalRubyGroup(lineStart, currentIndex, lineWidth, effectivePageWidth,
+                                                         spaceWidth, renderer, wordWidths, continuesVec, rubySplits);
+      if (layoutFailed_) return {};
+      if (splitAt > 0) currentIndex = splitAt;
     }
 
     currentIndex = adjustHorizontalKinsokuBreak(words, continuesVec, lineStart, currentIndex);
@@ -1433,6 +1833,7 @@ bool ParsedText::hyphenateWordAtIndex(const size_t wordIndex, const int availabl
 void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const int spaceWidth,
                              const std::vector<uint16_t>& wordWidths, const std::vector<bool>& continuesVec,
                              const std::vector<bool>& wordIsCjkVec, const std::vector<size_t>& lineBreakIndices,
+                             const std::vector<RubySplitPlan>& rubySplits,
                              const std::function<bool(std::unique_ptr<TextBlock>)>& processLine,
                              const GfxRenderer& renderer, const int fontId) {
   const size_t lineBreak = lineBreakIndices[breakIndex];
@@ -1484,6 +1885,11 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   auto line = prepareBlock(lastBreakAt, lineBreak, false);
   if (!line) return;
+  for (const auto& split : rubySplits) {
+    if (split.splitAt == lineBreak && split.rubyStart >= lastBreakAt && split.rubyStart < lineBreak) {
+      line->rubyTexts[split.rubyStart - lastBreakAt] = split.firstRuby;
+    }
+  }
 
   for (size_t wordIdx = 0; wordIdx < lineWordCount; wordIdx++) {
     const uint16_t currentWordWidth = wordWidths[lastBreakAt + wordIdx];

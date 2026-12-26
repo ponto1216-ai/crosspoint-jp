@@ -135,7 +135,40 @@ void rubySpanRegression() {
       assert(edge.x <= 900 - p.rubyHeight && edge.y >= 2);
       if (!vertical)
         assert(pd.x == 100 + (25 + p.bodyHeight - 3 * p.bodyHeight) / 2);  // Whole two-token base centering.
+      else
+        assert(pd.y == 70 + (25 + p.bodyHeight - 3 * p.bodyHeight) / 2);  // Whole two-token vertical centering.
     }
+  // Vertical centering with shorter ruby over a 3-char base, plus size-independent BIZUD placement (16pt).
+  {
+    const std::string cont(1, TextBlock::RUBY_CONTINUATION_MARKER);
+    TextBlock v3({"量", "産", "型"}, {0, 0, 0},
+                 {EpdFontFamily::REGULAR, EpdFontFamily::REGULAR, EpdFontFamily::REGULAR}, {}, {0, 29, 58}, true,
+                 {"マス", cont, cont});
+    GfxRenderer r16;
+    r16.bodyHeight = 33;
+    r16.rubyHeight = 17;
+    r16.sidewaysFontPath = "BIZUDMincho_16.cpfont";
+    v3.render(r16, 1, 100, 70, 900, 1000, 0, 0, 0, 0);
+    GfxRenderer::Draw rubyDraw{};
+    for (const auto& d : r16.draws)
+      if (d.font == 2) rubyDraw = d;
+    assert(rubyDraw.font == 2);
+    assert(rubyDraw.x == 100 + 33 + 2);                                 // Full body width + gap (not 70% fallback).
+    assert(rubyDraw.y == 70 + ((58 + 33) - (2 * r16.bodyHeight)) / 2);  // Centered over 3-char vertical span.
+    assert(TextBlock::getVerticalRubyRightOverflow(r16, 1, 33) == 19);
+    assert(TextBlock::getHorizontalRubyTopInset(r16, 1) == 21);
+
+    TextBlock h3({"量", "産", "型"}, {0, 33, 66},
+                 {EpdFontFamily::REGULAR, EpdFontFamily::REGULAR, EpdFontFamily::REGULAR}, {}, {}, false,
+                 {"マス", cont, cont});
+    GfxRenderer rh16 = r16;
+    rh16.draws.clear();
+    h3.render(rh16, 1, 100, 70, 900, 1000, 0, 0, 0, 0);
+    GfxRenderer::Draw hRubyDraw{};
+    for (const auto& d : rh16.draws)
+      if (d.font == 2) hRubyDraw = d;
+    assert(hRubyDraw.font == 2 && hRubyDraw.y == 70 - 17 - 2);
+  }
   TextBlock punctuation({"。"}, {0}, {EpdFontFamily::REGULAR}, {}, {}, false, {"まる"}, {}, {E::FilledDot});
   assert(!punctuation.rubyBaseHasEmphasis(0));
   TextBlock::rubyFontId = 0;

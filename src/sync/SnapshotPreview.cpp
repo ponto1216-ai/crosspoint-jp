@@ -21,7 +21,7 @@ constexpr Field globals[] = {{"writingMode", "書字方向"},
                              {"orientation", "画面の向き"},
                              {"bookStyle", "本のスタイル"},
                              {"imageRendering", "画像表示"},
-                             {"invertImages", "画像の白黒反転"}};
+                             {"invertImages", "ダーク時の画像反転"}};
 constexpr Field directionFields[] = {
     {"font", "フォント"},          {"fontSize", "文字サイズ"},           {"lineSpacing", "行間"},
     {"charSpacing", "字間"},       {"paragraphAlignment", "段落の配置"}, {"extraParagraphSpacing", "段落間隔"},
@@ -45,7 +45,7 @@ std::string valueLabel(JsonVariantConst value) {
                                 {"landscape-cw", "横向き（右回転）"},
                                 {"landscape-ccw", "横向き（左回転）"},
                                 {"inverted", "上下反転"},
-                                {"crosspoint", "CrossPoint優先"},
+                                {"crosspoint", "端末設定優先"},
                                 {"epub", "EPUB優先"},
                                 {"balanced", "バランス"},
                                 {"display", "表示"},

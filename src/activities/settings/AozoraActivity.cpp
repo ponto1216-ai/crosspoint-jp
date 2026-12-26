@@ -460,7 +460,7 @@ bool AozoraActivity::parseWorksJson(JsonDocument& doc) {
 
 bool AozoraActivity::downloadBook() {
   char url[256];
-  snprintf(url, sizeof(url), "%s/api/convert?work_id=%d", API_BASE, selectedWorkId_);
+  snprintf(url, sizeof(url), "%s/api/convert?work_id=%d&compression=store", API_BASE, selectedWorkId_);
 
   char relPath[160];
   if (!AozoraIndexManager::makeRelativePath(selectedWorkId_, selectedWorkTitle_, selectedWorkAuthor_, relPath,
@@ -536,7 +536,7 @@ bool AozoraActivity::downloadBook() {
 
 bool AozoraActivity::updateBook() {
   char url[256];
-  snprintf(url, sizeof(url), "%s/api/convert?work_id=%d", API_BASE, selectedWorkId_);
+  snprintf(url, sizeof(url), "%s/api/convert?work_id=%d&compression=store", API_BASE, selectedWorkId_);
 
   char relPath[160];
   const bool hasExistingPath = indexManager_.getFilename(selectedWorkId_, relPath, sizeof(relPath));
@@ -705,7 +705,7 @@ void AozoraActivity::loop() {
           }
           requestUpdateAndWait();
 
-          if (fetchWorks("sort=newest&limit=50")) {
+          if (fetchWorks("sort=newest")) {
             RenderLock lock(*this);
             state_ = WORK_LIST;
             selectedIndex_ = 0;
@@ -1385,8 +1385,10 @@ void AozoraActivity::render(RenderLock&&) {
         int currentPage = (worksOffset_ / WORKS_PAGE_SIZE) + 1;
         int totalPages = (worksTotal_ + WORKS_PAGE_SIZE - 1) / WORKS_PAGE_SIZE;
         snprintf(pageInfo, sizeof(pageInfo), "%d/%d (%d)", currentPage, totalPages, worksTotal_);
-        renderer.drawText(UI_10_FONT_ID, layout.content.x + layout.content.width - metrics.contentSidePadding - 80,
-                          contentTop, pageInfo);
+        const int pageInfoWidth = renderer.getTextWidth(UI_10_FONT_ID, pageInfo);
+        const int pageInfoX = std::max(
+            contentLeft, layout.content.x + layout.content.width - metrics.contentSidePadding - pageInfoWidth - 8);
+        renderer.drawText(UI_10_FONT_ID, pageInfoX, contentTop, pageInfo);
       }
 
       const int listTop = (worksTotal_ > WORKS_PAGE_SIZE) ? contentTop + lineHeight + 4 : contentTop;

@@ -756,6 +756,237 @@ int main() {
     assert(!mixedStyle.layoutFailed() && columns.size() == 2);
     assert(columns[0]->getWords().size() == 19 && columns[1]->getWords()[1] == "」");
   }
+  // Vertical kinsoku improvements:
+  // 1) Iterative pullback keeps 「 off the column tail even before a wrapped ruby group.
+  // 2) Compression works on ruby-annotated columns and additional closing marks like 』/！.
+  // 3) Justified pullback columns align their bottom edge cleanly without stretching ruby bases.
+  // 4) Multi-character ruby groups fit based on total span height rather than inflating token 0.
+  {
+    ESP = {};
+    BlockStyle style;
+    style.textIndentDefined = true;
+    style.alignment = CssTextAlign::Justify;
+
+    // 1) Opening quote immediately before a 2-char ruby group that wraps to column 2.
+    ParsedText quoteBeforeRuby(false, style);
+    for (int i = 0; i < 4; ++i) quoteBeforeRuby.addWord("あ", EpdFontFamily::REGULAR);
+    quoteBeforeRuby.addWord("「", EpdFontFamily::REGULAR);
+    quoteBeforeRuby.addWord("羅", EpdFontFamily::REGULAR);
+    quoteBeforeRuby.addWord("生", EpdFontFamily::REGULAR);
+    quoteBeforeRuby.setRubyForWordAt(5, "らしょう", 2);
+    quoteBeforeRuby.addWord("門", EpdFontFamily::REGULAR);
+    std::vector<std::unique_ptr<TextBlock>> columns;
+    quoteBeforeRuby.layoutVerticalColumns(renderer, 1, 120, [&](std::unique_ptr<TextBlock> column) {
+      columns.push_back(std::move(column));
+      return true;
+    });
+    assert(!quoteBeforeRuby.layoutFailed() && columns.size() == 2);
+    assert(columns[0]->getWords().size() == 4 && columns[0]->getWords().back() == "あ");
+    assert(columns[1]->getWords().front() == "「" && columns[1]->getWords()[1] == "羅");
+    // Justified column 0 (4 chars = 80px in 120px? slack=40 > 3*5=15 so not over-stretched)
+    assert(columns[0]->getWordYpos().back() == 60);
+
+    // 2) Ruby-annotated column with trailing 』 compresses cleanly into one column.
+    ParsedText rubyCompressed(false, style);
+    rubyCompressed.addWord("羅", EpdFontFamily::REGULAR);
+    rubyCompressed.addWord("生", EpdFontFamily::REGULAR);
+    rubyCompressed.setRubyForWordAt(0, "らしょう", 2);
+    for (int i = 0; i < 18; ++i) rubyCompressed.addWord("あ", EpdFontFamily::REGULAR);
+    rubyCompressed.addWord("』", EpdFontFamily::REGULAR);
+    rubyCompressed.addWord("え", EpdFontFamily::REGULAR);
+    columns.clear();
+    rubyCompressed.layoutVerticalColumns(renderer, 1, 400, [&](std::unique_ptr<TextBlock> column) {
+      columns.push_back(std::move(column));
+      return true;
+    });
+    assert(!rubyCompressed.layoutFailed() && columns.size() == 2);
+    assert(columns[0]->getWords().size() == 21 && columns[0]->getWords().back() == "』");
+    assert(columns[0]->getWordYpos()[1] - columns[0]->getWordYpos()[0] == 20);  // ruby base intact
+    assert(columns[0]->getWordYpos()[20] == 380);
+
+    // 3) Justified pullback column distributes slack evenly so bottom reaches columnHeight.
+    ParsedText justifiedPullback(false, style);
+    for (int i = 0; i < 19; ++i) justifiedPullback.addWord("あ", EpdFontFamily::REGULAR);
+    justifiedPullback.addWord("「", EpdFontFamily::REGULAR);
+    justifiedPullback.addWord("い", EpdFontFamily::REGULAR);
+    columns.clear();
+    justifiedPullback.layoutVerticalColumns(renderer, 1, 400, [&](std::unique_ptr<TextBlock> column) {
+      columns.push_back(std::move(column));
+      return true;
+    });
+    assert(!justifiedPullback.layoutFailed() && columns.size() == 2);
+    assert(columns[0]->getWords().size() == 19 && columns[1]->getWords().front() == "「");
+    assert(columns[0]->getWordYpos().front() == 0);
+    assert(columns[0]->getWordYpos().back() + 20 == 400);
+    // Final column must remain top-aligned (not stretched).
+    assert(columns[1]->getWordYpos()[0] == 0 && columns[1]->getWordYpos()[1] == 20);
+
+    // 4) Multi-character ruby group fits at the bottom when total span fits.
+    TextBlock::rubyFontId = 2;
+    ParsedText spanRuby(false, style);
+    for (int i = 0; i < 7; ++i) spanRuby.addWord("あ", EpdFontFamily::REGULAR);
+    spanRuby.addWord("羅", EpdFontFamily::REGULAR);
+    spanRuby.addWord("生", EpdFontFamily::REGULAR);
+    spanRuby.addWord("門", EpdFontFamily::REGULAR);
+    spanRuby.setRubyForWordAt(7, "らしょ", 3);  // base=60px, ruby=60px
+    columns.clear();
+    spanRuby.layoutVerticalColumns(renderer, 1, 200, [&](std::unique_ptr<TextBlock> column) {
+      columns.push_back(std::move(column));
+      return true;
+    });
+    assert(!spanRuby.layoutFailed() && columns.size() == 1 && columns[0]->getWords().size() == 10);
+
+    // 5) Balanced group-ruby splitting (both vertical and horizontal):
+    // - 4-char ruby group splits proportionally across column/line breaks.
+    // - Never splits before small kana (e.g. ィ in バインディング).
+    // - Never splits ASCII alphabetic ruby words.
+    // - Batch (includeLast=false) matches whole layout and callback rejection is transactional.
+    for (const bool vertical : {false, true}) {
+      // 3 cells left: 結脈式典《バインディング》 -> 結脈式《バインディ》 / 典《ング》
+      TextBlock::rubyFontId = 0;
+      ParsedText split3(false, style);
+      for (int i = 0; i < 5; ++i) split3.addWord("あ", EpdFontFamily::REGULAR);
+      for (const char* w : {"結", "脈", "式", "典"}) split3.addWord(w, EpdFontFamily::REGULAR);
+      split3.setRubyForWordAt(5, "バインディング", 4);
+      split3.addWord("と", EpdFontFamily::REGULAR);
+      std::vector<std::unique_ptr<TextBlock>> blocks;
+      if (vertical) {
+        split3.layoutVerticalColumns(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      } else {
+        split3.layoutAndExtractLines(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      }
+      assert(!split3.layoutFailed() && blocks.size() == 2);
+      assert(blocks[0]->getWords().size() == 8 && blocks[0]->getWords()[5] == "結" && blocks[0]->getWords()[7] == "式");
+      assert(blocks[0]->getRubyTexts()[5] == "バインディ");
+      assert(blocks[1]->getWords().front() == "典" && blocks[1]->getRubyTexts().front() == "ング");
+
+      // 2 cells left: target index 4 is small kana ィ -> shifts to 3 (バイン / ディング)
+      ParsedText split2(false, style);
+      for (int i = 0; i < 6; ++i) split2.addWord("あ", EpdFontFamily::REGULAR);
+      for (const char* w : {"結", "脈", "式", "典"}) split2.addWord(w, EpdFontFamily::REGULAR);
+      split2.setRubyForWordAt(6, "バインディング", 4);
+      split2.addWord("と", EpdFontFamily::REGULAR);
+      blocks.clear();
+      if (vertical) {
+        split2.layoutVerticalColumns(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      } else {
+        split2.layoutAndExtractLines(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      }
+      assert(!split2.layoutFailed() && blocks.size() == 2);
+      assert(blocks[0]->getWords().size() == 8 && blocks[0]->getRubyTexts()[6] == "バイン");
+      assert(blocks[1]->getWords().front() == "式" && blocks[1]->getRubyTexts().front() == "ディング");
+
+      // With active rubyFontId: verifies ruby measurement and small-kana avoidance.
+      TextBlock::rubyFontId = 2;
+      ParsedText measuredSplit(false, style);
+      for (int i = 0; i < 5; ++i) measuredSplit.addWord("あ", EpdFontFamily::REGULAR);
+      for (const char* w : {"結", "脈", "式", "典"}) measuredSplit.addWord(w, EpdFontFamily::REGULAR);
+      measuredSplit.setRubyForWordAt(5, "ばいでぃ", 4);
+      measuredSplit.addWord("と", EpdFontFamily::REGULAR);
+      blocks.clear();
+      if (vertical) {
+        measuredSplit.layoutVerticalColumns(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      } else {
+        measuredSplit.layoutAndExtractLines(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      }
+      assert(!measuredSplit.layoutFailed() && blocks.size() == 2);
+      assert(blocks[0]->getWords().size() == 8 && blocks[0]->getRubyTexts()[5] == "ばい");
+      assert(blocks[1]->getWords().front() == "典" && blocks[1]->getRubyTexts().front() == "でぃ");
+
+      // Batch (includeLast=false) matches whole layout across a split group ruby.
+      ParsedText batchedSplit(false, style);
+      for (int i = 0; i < 5; ++i) batchedSplit.addWord("あ", EpdFontFamily::REGULAR);
+      for (const char* w : {"結", "脈", "式", "典"}) batchedSplit.addWord(w, EpdFontFamily::REGULAR);
+      batchedSplit.setRubyForWordAt(5, "ばいでぃ", 4);
+      std::vector<std::unique_ptr<TextBlock>> batchedBlocks;
+      if (vertical) {
+        batchedSplit.layoutVerticalColumns(
+            renderer, 1, 160,
+            [&](std::unique_ptr<TextBlock> b) {
+              batchedBlocks.push_back(std::move(b));
+              return true;
+            },
+            false);
+        batchedSplit.addWord("と", EpdFontFamily::REGULAR);
+        batchedSplit.layoutVerticalColumns(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          batchedBlocks.push_back(std::move(b));
+          return true;
+        });
+      } else {
+        batchedSplit.layoutAndExtractLines(
+            renderer, 1, 160,
+            [&](std::unique_ptr<TextBlock> b) {
+              batchedBlocks.push_back(std::move(b));
+              return true;
+            },
+            false);
+        batchedSplit.addWord("と", EpdFontFamily::REGULAR);
+        batchedSplit.layoutAndExtractLines(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          batchedBlocks.push_back(std::move(b));
+          return true;
+        });
+      }
+      assert(!batchedSplit.layoutFailed() && batchedBlocks.size() == 2);
+      assert(batchedBlocks[0]->getWords() == blocks[0]->getWords() &&
+             batchedBlocks[0]->getRubyTexts() == blocks[0]->getRubyTexts());
+      assert(batchedBlocks[1]->getWords() == blocks[1]->getWords() &&
+             batchedBlocks[1]->getRubyTexts() == blocks[1]->getRubyTexts());
+
+      // Callback rejection on first block leaves ParsedText state unmodified.
+      ParsedText rejectedSplit(false, style);
+      for (int i = 0; i < 5; ++i) rejectedSplit.addWord("あ", EpdFontFamily::REGULAR);
+      for (const char* w : {"結", "脈", "式", "典"}) rejectedSplit.addWord(w, EpdFontFamily::REGULAR);
+      rejectedSplit.setRubyForWordAt(5, "ばいでぃ", 4);
+      const auto beforeReject = ParsedTextTestAccess::snapshot(rejectedSplit);
+      if (vertical) {
+        rejectedSplit.layoutVerticalColumns(renderer, 1, 160, [](const auto&) { return false; });
+      } else {
+        rejectedSplit.layoutAndExtractLines(renderer, 1, 160, [](const auto&) { return false; });
+      }
+      assert(rejectedSplit.layoutFailed() && beforeReject == ParsedTextTestAccess::snapshot(rejectedSplit));
+
+      // ASCII alphabetic ruby word must not be split mid-word.
+      TextBlock::rubyFontId = 0;
+      ParsedText asciiRuby(false, style);
+      for (int i = 0; i < 5; ++i) asciiRuby.addWord("あ", EpdFontFamily::REGULAR);
+      for (const char* w : {"結", "脈", "式", "典"}) asciiRuby.addWord(w, EpdFontFamily::REGULAR);
+      asciiRuby.setRubyForWordAt(5, "Binding", 4);
+      blocks.clear();
+      if (vertical) {
+        asciiRuby.layoutVerticalColumns(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      } else {
+        asciiRuby.layoutAndExtractLines(renderer, 1, 160, [&](std::unique_ptr<TextBlock> b) {
+          blocks.push_back(std::move(b));
+          return true;
+        });
+      }
+      assert(!asciiRuby.layoutFailed() && blocks.size() == 2);
+      assert(blocks[0]->getWords().size() == 5 && blocks[1]->getWords().front() == "結" &&
+             blocks[1]->getRubyTexts().front() == "Binding");
+    }
+    TextBlock::rubyFontId = 2;
+  }
   ESP = {};
   assert(!LayoutMemory::admit(std::numeric_limits<size_t>::max(), "overflow"));
   assert(LayoutMemory::multiply(std::numeric_limits<size_t>::max(), 2) == std::numeric_limits<size_t>::max());

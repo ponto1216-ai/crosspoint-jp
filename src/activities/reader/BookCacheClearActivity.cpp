@@ -5,6 +5,7 @@
 
 #include "MappedInputManager.h"
 #include "OrientationHelper.h"
+#include "ReadingStatusHelper.h"
 #include "components/UITheme.h"
 #include "components/UiLayout.h"
 #include "fontIds.h"
@@ -58,7 +59,11 @@ void BookCacheClearActivity::loop() {
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       state = CLEARING;
       requestUpdateAndWait();
-      state = epub && epub->clearCache() ? SUCCESS : FAILED;
+      const bool cleared = epub && epub->clearCache();
+      if (cleared) {
+        invalidateBookListStatusIndexEntry(epub->getPath(), "/.crosspoint");
+      }
+      state = cleared ? SUCCESS : FAILED;
       requestUpdate();
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
       ActivityResult result;

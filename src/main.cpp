@@ -216,8 +216,16 @@ void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, 
 
 void waitForPowerRelease() {
   gpio.update();
+  bool waited = false;
   while (gpio.isPressed(HalGPIO::BTN_POWER)) {
-    delay(50);
+    waited = true;
+    delay(20);
+    gpio.update();
+  }
+  if (waited) {
+    // Absorb the trailing BTN_POWER release edge so loop() cannot interpret
+    // releasing the wakeup key as a short-press action (e.g., FORCE_REFRESH).
+    delay(10);
     gpio.update();
   }
 }
@@ -520,12 +528,23 @@ void setup() {
 #endif
   halTiltSensor.begin();
 
+  const auto wakeupReason = gpio.getWakeupReason();
+  const bool resumedFromFullPowerOff = BootScreenPolicy::consumeFullPowerOffSleep();
+#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
+  X4cWakeTrace::record.classifiedWake = static_cast<int>(wakeupReason);
+#endif
+
 #ifdef ENABLE_SERIAL_LOG
   // X3 infers USB connection from charging current.  At full charge that
-  // current becomes zero even while USB is attached, so conditional Serial
-  // initialization prevents flashing and diagnostic logs.  Initialize USB CDC
+  // current becomes zero even while USB is attached, so initialize USB CDC
   // unconditionally and keep writes non-blocking when no host is connected.
-  delay(250);
+  // Skip the 250ms USB enumeration settle delay on battery power-button wakes
+  // and silent reboots so sleep resume stays fast.
+  const bool skipSerialDelay =
+      (isSilentReboot || wakeupReason == HalGPIO::WakeupReason::PowerButton) && !gpio.isUsbConnected();
+  if (!skipSerialDelay) {
+    delay(250);
+  }
   Serial.begin(115200);
   logSerial.setTxTimeoutMs(1);
   HeapTrace::begin();
@@ -537,21 +556,25 @@ void setup() {
 #endif
   logDisplayProbeDiag();
 
-  // InputManager's debounced state takes about 500ms to settle after boot.
+  // InputManager debounce is 5ms; poll briefly so normal wakes settle fast,
+  // and only stay in the recovery window up to 500ms if a recovery side key
+  // (UP/DOWN) is active or debounce is still in flight.
   // X3 has one established recovery key (BTN_UP). X4 uses the same ADC ladder,
   // but field units do not consistently expose its physical upper key as the
   // same logical button, so either X4 side key is an intentional recovery key.
   // Do not gate the X4 chord on the reset classification: its power latch can
   // report Other despite a physical POWER-button start.
-  const auto wakeupReason = gpio.getWakeupReason();
-  const bool resumedFromFullPowerOff = BootScreenPolicy::consumeFullPowerOffSleep();
-#if FREEINK_DEVICE_X4CLASSIC && !defined(SIMULATOR)
-  X4cWakeTrace::record.classifiedWake = static_cast<int>(wakeupReason);
-#endif
   if (!isSilentReboot) {
     const unsigned long settleStart = millis();
-    while (millis() - settleStart < 500) {
+    constexpr unsigned long kMinSettleMs = 40;
+    constexpr unsigned long kMaxSettleMs = 500;
+    while (millis() - settleStart < kMaxSettleMs) {
       gpio.update();
+      const unsigned long elapsed = millis() - settleStart;
+      if (elapsed >= kMinSettleMs && !gpio.isDebouncePending()) {
+        const bool sideKeyActive = gpio.isPressed(HalGPIO::BTN_UP) || gpio.isPressed(HalGPIO::BTN_DOWN);
+        if (!sideKeyActive) break;
+      }
       delay(10);
     }
     const bool upHeld = gpio.isPressed(HalGPIO::BTN_UP);
@@ -657,9 +680,9 @@ void setup() {
 #endif
   ButtonNavigator::setMappedInputManager(mappedInputManager);
 
-  // CJK: External font system
+  // CJK: External font system (loadSettings() scans /fonts only if an external
+  // .bin font is actually configured, avoiding SD directory scans on wake).
   renderer.setReaderFallbackFontId(SETTINGS.getBuiltInReaderFontId(false));
-  FontManager::getInstance().scanFonts();
   FontManager::getInstance().loadSettings();
 
   // CJK: Dark mode
@@ -779,6 +802,8 @@ void setup() {
     activityManager.goToReader(path);
   }
 
+  renderer.setFadingFix(SETTINGS.fadingFix);
+
   if (isSilentReboot) {
     // Wait for the first paint before dispatching input, then absorb any
     // still-held button so a lingering press doesn't trigger on Home/Settings.
@@ -786,6 +811,11 @@ void setup() {
     gpio.update();
     delay(10);
     gpio.update();
+  } else {
+    // Commit any pending ReaderActivity -> EpubReaderActivity transition and
+    // trigger the initial async render before waitForPowerRelease(), so the
+    // screen switches as soon as wakeup is confirmed even while POWER is held.
+    activityManager.loop();
   }
 
   // Ensure we're not still holding the power button before leaving setup

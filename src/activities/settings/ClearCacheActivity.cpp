@@ -7,6 +7,7 @@
 #include <Logging.h>
 
 #include "MappedInputManager.h"
+#include "ReadingStatusHelper.h"
 #include "components/UITheme.h"
 #include "components/UiLayout.h"
 #include "fontIds.h"
@@ -119,6 +120,10 @@ void ClearCacheActivity::clearCache() {
     }
   }
   root.close();
+
+  // Drop the derived list status index so book history and file browser do not
+  // keep showing stale cached indicators after reading caches are cleared.
+  invalidateBookListStatusIndex("/.crosspoint");
 
   LOG_DBG("CLEAR_CACHE", "Cache cleared: %d removed, %d failed", clearedCount, failedCount);
 

@@ -1,5 +1,6 @@
 #include "HomeActivity.h"
 
+#include <Arduino.h>
 #include <Bitmap.h>
 #include <Epub.h>
 #include <FsHelpers.h>
@@ -8,7 +9,11 @@
 #include <I18n.h>
 #include <Utf8.h>
 #include <Xtc.h>
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+#include <esp_heap_caps.h>
+#endif
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -51,15 +56,41 @@ void HomeActivity::loadRecentBooks(int maxBooks) {
     }
 
     recentBooks.push_back(book);
-    recentBookProgress.push_back(getReadingProgress(book.path, "/.crosspoint", book.bookId));
+    ReadingProgress progress = getReadingProgress(book.path, "/.crosspoint", book.bookId);
+    if (FsHelpers::hasEpubExtension(book.path)) {
+      switch (Epub(book.path, "/.crosspoint").getCacheGenerationStatus()) {
+        case Epub::CacheGenerationStatus::Complete:
+          progress.cacheStatus = CachedBookStatus::Complete;
+          break;
+        case Epub::CacheGenerationStatus::Resumable:
+          progress.cacheStatus = CachedBookStatus::Resumable;
+          break;
+        default:
+          progress.cacheStatus = CachedBookStatus::NotGenerated;
+          break;
+      }
+    }
+    recentBookProgress.push_back(progress);
   }
 }
 
-void HomeActivity::loadRecentCovers(int coverHeight) {
+bool HomeActivity::hasMissingRecentCovers(const int coverHeight) const {
+  for (const RecentBook& book : recentBooks) {
+    if (book.coverBmpPath.empty()) continue;
+    const std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
+    if (!Storage.exists(coverPath.c_str())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HomeActivity::loadRecentCovers(int coverHeight) {
   LIBRARY_PROFILE_SCOPE("home-covers");
   recentsLoading = true;
   bool showingLoading = false;
   bool bufferLent = false;
+  bool changed = false;
   Rect popupRect;
 
   int progress = 0;
@@ -96,8 +127,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
           } else if (!success) {
             LOG_INF("HOME", "Thumbnail build failed; keeping cover path for retry: %s", book.path.c_str());
           }
-          coverRendered = false;
-          requestUpdate();
+          changed = true;
         } else if (FsHelpers::hasXtcExtension(book.path)) {
           // Handle XTC file
           Xtc xtc(book.path, "/.crosspoint");
@@ -118,8 +148,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
               RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
               book.coverBmpPath = "";
             }
-            coverRendered = false;
-            requestUpdate();
+            changed = true;
           }
         }
       }
@@ -129,6 +158,7 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 
   recentsLoaded = true;
   recentsLoading = false;
+  return changed || showingLoading;
 }
 
 void HomeActivity::onEnter() {
@@ -160,7 +190,22 @@ bool HomeActivity::storeCoverBuffer() {
   freeCoverBuffer();
 
   const size_t needed = renderer.getRegionByteSize(coverRectX, coverRectY, coverRectW, coverRectH);
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+  coverBuffer = static_cast<uint8_t*>(heap_caps_malloc(needed, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!coverBuffer) {
+    coverBuffer = static_cast<uint8_t*>(malloc(needed));
+  }
+#else
+#ifndef SIMULATOR
+  constexpr size_t kMinHeapHeadroom = 24 * 1024;
+  if (ESP.getFreeHeap() < needed + kMinHeapHeadroom || ESP.getMaxAllocHeap() < needed) {
+    coverBufferSize = 0;
+    coverBufferStored = false;
+    return false;
+  }
+#endif
   coverBuffer = static_cast<uint8_t*>(malloc(needed));
+#endif
   if (!coverBuffer) {
     LOG_ERR("HOME", "OOM: cover buffer (%u bytes)", static_cast<unsigned>(needed));
     coverBufferSize = 0;
@@ -178,12 +223,21 @@ bool HomeActivity::storeCoverBuffer() {
     return false;
   }
 
+  storedCoverRectX = coverRectX;
+  storedCoverRectY = coverRectY;
+  storedCoverRectW = coverRectW;
+  storedCoverRectH = coverRectH;
+  storedCoverOrientation = static_cast<int>(renderer.getOrientation());
   coverBufferStored = true;
   return true;
 }
 
 bool HomeActivity::restoreCoverBuffer() {
   if (!coverBufferStored || !coverBuffer || coverBufferSize == 0 || coverRectW <= 0 || coverRectH <= 0) {
+    return false;
+  }
+  if (storedCoverRectX != coverRectX || storedCoverRectY != coverRectY || storedCoverRectW != coverRectW ||
+      storedCoverRectH != coverRectH || storedCoverOrientation != static_cast<int>(renderer.getOrientation())) {
     return false;
   }
 
@@ -198,6 +252,7 @@ void HomeActivity::freeCoverBuffer() {
 
   coverBufferSize = 0;
   coverBufferStored = false;
+  storedCoverOrientation = -1;
 }
 
 void HomeActivity::loop() {
@@ -241,18 +296,23 @@ void HomeActivity::loop() {
 
 void HomeActivity::render(RenderLock&&) {
   LIBRARY_PROFILE_SCOPE("home-render");
+  // When thumbnails were missing on the initial Home frame, build them before
+  // clearing the screen so we never run a wasted second full render.
+  if (firstRenderDone && !recentsLoaded && !recentsLoading) {
+    const bool needsRedraw = loadRecentCovers(GUI.getHomeCoverHeight(renderer));
+    freeCoverBuffer();
+    coverRendered = false;
+    if (!needsRedraw) {
+      return;
+    }
+  }
+
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
   const auto layout = UiLayout::from(renderer);
 
   renderer.clearScreen();
-
-  // Full render clears the screen, so do not restore old cover buffer here.
-  // Force the recent cover area to be redrawn every time.
-  coverRendered = false;
-  coverBufferStored = false;
-  bool bufferRestored = false;
 
   Rect recentRect;
   Rect menuRect;
@@ -280,11 +340,21 @@ void HomeActivity::render(RenderLock&&) {
                                   metrics.buttonHintsHeight)};
   }
 
-  const int coverCacheSidePadding = layout.landscape ? 0 : 60;
-  coverRectX = recentRect.x + coverCacheSidePadding;
-  coverRectY = recentRect.y;
-  coverRectW = std::max(1, recentRect.width - coverCacheSidePadding * 2);
-  coverRectH = recentRect.height;
+  // Cache the full recent-book cover area (clamped to screen bounds) so all
+  // themes (Classic, Lyra, Lyra Extended) can restore covers without SD I/O.
+  coverRectX = std::clamp(recentRect.x, 0, pageWidth);
+  coverRectY = std::clamp(recentRect.y, 0, pageHeight);
+  coverRectW = std::max(0, std::min(pageWidth - coverRectX, recentRect.width - (coverRectX - recentRect.x)));
+  coverRectH = std::max(0, std::min(pageHeight - coverRectY, recentRect.height - (coverRectY - recentRect.y)));
+
+  bool bufferRestored = false;
+  if (coverRendered && coverBufferStored) {
+    bufferRestored = restoreCoverBuffer();
+    if (!bufferRestored) {
+      freeCoverBuffer();
+      coverRendered = false;
+    }
+  }
 
   GUI.drawRecentBookCover(renderer, recentRect, recentBooks, recentBookProgress, selectorIndex, coverRendered,
                           coverBufferStored, bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this));
@@ -310,19 +380,15 @@ void HomeActivity::render(RenderLock&&) {
   // The first Home frame replaces an entire reader page.  Use the same
   // conditioned refresh path as the reader's one-page cadence so grayscale
   // text residue cannot survive the activity transition.
-  // The second render only discovers missing cover thumbnails. The initial
-  // HALF refresh already displayed this same frame, so avoid pushing it twice.
-  const bool skipInitialFast = firstRenderDone && !recentsLoaded && !recentsLoading;
-  if (!skipInitialFast) {
-    renderer.displayBuffer(firstRenderDone ? HalDisplay::FAST_REFRESH : HalDisplay::HALF_REFRESH);
-  }
+  renderer.displayBuffer(firstRenderDone ? HalDisplay::FAST_REFRESH : HalDisplay::HALF_REFRESH);
 
   if (!firstRenderDone) {
     firstRenderDone = true;
-    requestUpdate();
-  } else if (!recentsLoaded && !recentsLoading) {
-    recentsLoading = true;
-    loadRecentCovers(GUI.getHomeCoverHeight(renderer));
+    if (hasMissingRecentCovers(GUI.getHomeCoverHeight(renderer))) {
+      requestUpdate();
+    } else {
+      recentsLoaded = true;
+    }
   }
 }
 
@@ -344,6 +410,7 @@ void HomeActivity::onAozoraOpen() {
 
   startActivityForResult(std::make_unique<AozoraActivity>(renderer, mappedInput), [this](const ActivityResult&) {
     // 戻ってきたら再読み込み（フラグリセットして描画を再トリガー）
+    firstRenderDone = false;
     coverRendered = false;
     coverBufferStored = false;
     recentsLoaded = false;

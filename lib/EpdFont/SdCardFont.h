@@ -15,16 +15,18 @@ class SdCardFont {
   ~SdCardFont();
 
   // Load .cpfont file: reads header + intervals into RAM, records file layout offsets.
-  // Supports v4 (multi-style) format.
+  // Supports v4/v5 (multi-style) format. styleMask limits which style slots (bit 0=regular,
+  // 1=bold, 2=italic, 3=bolditalic) have their interval tables loaded.
   // Returns true on success.
-  bool load(const char* path);
+  bool load(const char* path, uint8_t styleMask = 0x0F);
 
   // Pre-read glyphs needed for the given UTF-8 text from SD card.
   // styleMask: bitmask of styles to prewarm (bit 0=regular, 1=bold, 2=italic, 3=bolditalic).
   // Default 0x0F = all present styles.
   // When metadataOnly=true, only glyph metrics are loaded (no bitmap data).
+  // When loadKernLig=false, skips kern/ligature table loading (useful for specimen previews).
   // Returns number of glyphs that couldn't be loaded (0 on full success).
-  int prewarm(const char* utf8Text, uint8_t styleMask = 0x0F, bool metadataOnly = false);
+  int prewarm(const char* utf8Text, uint8_t styleMask = 0x0F, bool metadataOnly = false, bool loadKernLig = true);
 
   // Build a compact advance-only table for layout measurement.
   // Extracts ALL unique codepoints from utf8Text (no MAX_PAGE_GLYPHS cap),
@@ -306,7 +308,8 @@ class SdCardFont {
   static int8_t lookupKernRow(void* ctx, uint8_t leftClass, uint8_t rightClass);
   static const uint8_t* lookupChunkedBitmap(void* ctx, const EpdGlyph* glyph);
   int32_t findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) const;
-  int prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint32_t cpCount, bool metadataOnly);
+  int prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint32_t cpCount, bool metadataOnly,
+                   bool loadKernLig = true);
 
   // Global helpers
   void freeAll();
