@@ -1707,6 +1707,168 @@ void GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   cleanup();
 }
 
+bool GfxRenderer::drawBitmapWithGrayscalePlanes(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
+                                                const int maxHeight, uint8_t* lsbOut, uint8_t* msbOut,
+                                                const float cropX, const float cropY, const bool writeBw) const {
+  if ((fontCacheManager_ && fontCacheManager_->isScanning()) || bitmap.is1Bit() || !lsbOut || !msbOut ||
+      (writeBw && !frameBuffer) || _stripActive) {
+    return false;
+  }
+
+  float scale = 1.0f;
+  bool isScaled = false;
+  const int cropPixX = std::floor(bitmap.getWidth() * cropX / 2.0f);
+  const int cropPixY = std::floor(bitmap.getHeight() * cropY / 2.0f);
+  const float croppedWidth = (1.0f - cropX) * static_cast<float>(bitmap.getWidth());
+  const float croppedHeight = (1.0f - cropY) * static_cast<float>(bitmap.getHeight());
+  bool hasTargetBounds = false;
+  float fitScale = 1.0f;
+
+  if (maxWidth > 0 && croppedWidth > 0.0f) {
+    fitScale = static_cast<float>(maxWidth) / croppedWidth;
+    hasTargetBounds = true;
+  }
+  if (maxHeight > 0 && croppedHeight > 0.0f) {
+    const float heightScale = static_cast<float>(maxHeight) / croppedHeight;
+    fitScale = hasTargetBounds ? std::min(fitScale, heightScale) : heightScale;
+    hasTargetBounds = true;
+  }
+  if (hasTargetBounds) {
+    scale = fitScale;
+    if (scale > 2.0f) scale = 2.0f;
+    if (scale <= 0.0f) scale = 1.0f;
+    isScaled = (scale != 1.0f);
+  }
+
+  const int outputRowSize = (bitmap.getWidth() + 3) / 4;
+  auto* outputRow = static_cast<uint8_t*>(malloc(outputRowSize));
+  auto* rowBytes = static_cast<uint8_t*>(malloc(bitmap.getRowBytes()));
+  if (!outputRow || !rowBytes) {
+    LOG_ERR("GFX", "!! Failed to allocate BMP row buffers for 1-pass grayscale");
+    free(outputRow);
+    free(rowBytes);
+    return false;
+  }
+
+  auto writePixelAllPlanes = [&](const int screenX, const int screenY, const uint8_t val) {
+    if (val >= 3) return;
+    int phyX = 0;
+    int phyY = 0;
+    rotateCoordinates(orientation, screenX, screenY, &phyX, &phyY, panelWidth, panelHeight);
+    if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) return;
+    const uint32_t byteIndex = static_cast<uint32_t>(phyY) * panelWidthBytes + (phyX / 8);
+    const uint8_t mask = static_cast<uint8_t>(1u << (7 - (phyX % 8)));
+    if (writeBw) frameBuffer[byteIndex] &= static_cast<uint8_t>(~mask);
+    if (val == 1) {
+      lsbOut[byteIndex] |= mask;
+      msbOut[byteIndex] |= mask;
+    } else if (val == 2) {
+      msbOut[byteIndex] |= mask;
+    }
+  };
+
+  if (isScaled) {
+    const int outCols = std::max(1, static_cast<int>(std::floor((bitmap.getWidth() - 2 * cropPixX) * scale)));
+    auto* bestCols = static_cast<uint8_t*>(malloc(static_cast<size_t>(outCols)));
+    if (!bestCols) {
+      LOG_ERR("GFX", "!! Failed to allocate downscale column buffer for 1-pass grayscale");
+      free(outputRow);
+      free(rowBytes);
+      return false;
+    }
+    const float rowsPerOutRow = 1.0f / scale;
+    const int stride = std::max(1, static_cast<int>(std::floor(rowsPerOutRow / 8.0f + 0.5f)));
+
+    auto flushCols = [&](const int screenY) {
+      for (int col = 0; col < outCols; col++) {
+        const int screenX = x + col;
+        if (screenX < 0 || screenX >= getScreenWidth()) continue;
+        writePixelAllPlanes(screenX, screenY, bestCols[col]);
+      }
+    };
+
+    int currentScreenY = 0;
+    bool haveGroup = false;
+    int groupRow = 0;
+    for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
+      const int bmpScreenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY);
+      int screenY = std::floor(bmpScreenY * scale);
+      screenY += y;
+      if (screenY >= getScreenHeight()) break;
+
+      const BmpReaderError rowErr = bitmap.readNextRow(outputRow, rowBytes);
+      if (rowErr != BmpReaderError::Ok) {
+        LOG_ERR("GFX", "Failed to read row %d from bitmap: %s", bmpY, Bitmap::errorToString(rowErr));
+        free(bestCols);
+        free(outputRow);
+        free(rowBytes);
+        return false;
+      }
+      if (screenY < 0) continue;
+
+      if (!haveGroup) {
+        currentScreenY = screenY;
+        memset(bestCols, 3, static_cast<size_t>(outCols));
+        groupRow = 0;
+        haveGroup = true;
+      } else if (screenY != currentScreenY) {
+        flushCols(currentScreenY);
+        currentScreenY = screenY;
+        memset(bestCols, 3, static_cast<size_t>(outCols));
+        groupRow = 0;
+      }
+      if (groupRow % stride == 0) {
+        for (int col = 0; col < outCols; col++) {
+          const int srcX0 = cropPixX + static_cast<int>(std::floor((float)col / scale));
+          const int srcX1 = cropPixX + static_cast<int>(std::floor((float)(col + 1) / scale));
+          const int srcXEnd = std::min(srcX1, bitmap.getWidth() - cropPixX);
+          if (srcX0 >= srcXEnd) continue;
+          int rowBest = 3;
+          for (int bx = srcX0; bx < srcXEnd; bx += stride) {
+            const uint8_t v = outputRow[bx / 4] >> (6 - ((bx * 2) % 8)) & 0x3;
+            if (v < rowBest) rowBest = v;
+            if (rowBest == 0) break;
+          }
+          if (rowBest < bestCols[col]) bestCols[col] = static_cast<uint8_t>(rowBest);
+        }
+      }
+      groupRow++;
+    }
+    if (haveGroup) flushCols(currentScreenY);
+    free(bestCols);
+    free(outputRow);
+    free(rowBytes);
+    return true;
+  }
+
+  for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
+    int screenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY);
+    screenY += y;
+    if (screenY >= getScreenHeight()) break;
+
+    const BmpReaderError rowErr = bitmap.readNextRow(outputRow, rowBytes);
+    if (rowErr != BmpReaderError::Ok) {
+      LOG_ERR("GFX", "Failed to read row %d from bitmap: %s", bmpY, Bitmap::errorToString(rowErr));
+      free(outputRow);
+      free(rowBytes);
+      return false;
+    }
+    if (screenY < 0 || bmpY < cropPixY) continue;
+
+    for (int bmpX = cropPixX; bmpX < bitmap.getWidth() - cropPixX; bmpX++) {
+      const int screenX = (bmpX - cropPixX) + x;
+      if (screenX >= getScreenWidth()) break;
+      if (screenX < 0) continue;
+      const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
+      writePixelAllPlanes(screenX, screenY, val);
+    }
+  }
+
+  free(outputRow);
+  free(rowBytes);
+  return true;
+}
+
 void GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y, const int maxWidth,
                                  const int maxHeight) const {
   if (renderMode != BW) return;
@@ -3181,6 +3343,10 @@ bool GfxRenderer::copyBufferToRegion(int x, int y, int width, int height, const 
 }
 // unused
 // void GfxRenderer::grayscaleRevert() const { display.grayscaleRevert(); }
+
+void GfxRenderer::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) const {
+  display.copyGrayscaleBuffers(lsbBuffer, msbBuffer);
+}
 
 void GfxRenderer::copyGrayscaleLsbBuffers() const { display.copyGrayscaleLsbBuffers(frameBuffer); }
 

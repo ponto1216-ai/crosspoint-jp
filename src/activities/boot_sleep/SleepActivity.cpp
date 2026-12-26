@@ -13,11 +13,18 @@
 #include <Xtc.h>
 
 #include <ctime>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
 
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+#include <esp_heap_caps.h>
+#endif
+
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "SdCardFontGlobals.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -69,6 +76,26 @@ bool findNextTransparentOverlayBmp(FsFile& directory, char* name, const size_t n
   }
   return false;
 }
+struct GrayPlaneBuffer {
+  uint8_t* ptr = nullptr;
+  ~GrayPlaneBuffer() {
+    if (ptr) free(ptr);
+  }
+  bool allocate(const size_t size, const size_t headroomBytes) {
+#if defined(BOARD_HAS_PSRAM) && !defined(SIMULATOR)
+    ptr = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (ptr) return true;
+#endif
+#ifndef SIMULATOR
+    if (ESP.getFreeHeap() < size + headroomBytes || ESP.getMaxAllocHeap() < size) {
+      return false;
+    }
+#endif
+    ptr = static_cast<uint8_t*>(malloc(size));
+    return ptr != nullptr;
+  }
+};
+
 }  // namespace
 
 void SleepActivity::onEnter() {
@@ -164,30 +191,29 @@ void SleepActivity::renderCustomSleepScreen() const {
   if (sleepDir) {
     std::vector<std::string> files;
     char name[500];
-    // collect all valid BMP files
+    // Collect candidate .bmp names without parsing every file header up front;
+    // validate only the randomly selected file so large wallpaper folders sleep fast.
     for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
       if (file.isDirectory()) {
+        file.close();
         continue;
       }
       file.getName(name, sizeof(name));
+      file.close();
       auto filename = std::string(name);
-      if (filename[0] == '.') {
+      if (filename.empty() || filename[0] == '.') {
         continue;
       }
-
       if (!FsHelpers::hasBmpExtension(filename)) {
         LOG_DBG("SLP", "Skipping non-.bmp file name: %s", name);
         continue;
       }
-      Bitmap bitmap(file);
-      if (bitmap.parseHeaders() != BmpReaderError::Ok) {
-        LOG_DBG("SLP", "Skipping invalid BMP file: %s", name);
-        continue;
-      }
-      files.emplace_back(filename);
+      files.emplace_back(std::move(filename));
     }
-    const auto numFiles = files.size();
-    if (numFiles > 0) {
+    dir.close();
+
+    while (!files.empty()) {
+      const auto numFiles = files.size();
       // Pick a random wallpaper, excluding recently shown ones.
       // Window: up to SLEEP_RECENT_COUNT entries, capped at numFiles-1.
       const uint16_t fileCount = static_cast<uint16_t>(std::min(numFiles, static_cast<size_t>(UINT16_MAX)));
@@ -197,19 +223,20 @@ void SleepActivity::renderCustomSleepScreen() const {
       for (uint8_t attempt = 0; attempt < 20 && APP_STATE.isRecentSleep(randomFileIndex, window); attempt++) {
         randomFileIndex = static_cast<uint16_t>(random(fileCount));
       }
-      APP_STATE.pushRecentSleep(randomFileIndex);
-      APP_STATE.saveToFile();
       const auto filename = std::string(sleepDir) + "/" + files[randomFileIndex];
       FsFile file;
       if (Storage.openFileForRead("SLP", filename, file)) {
-        LOG_DBG("SLP", "Randomly loading: %s/%s", sleepDir, files[randomFileIndex].c_str());
-        delay(100);
         Bitmap bitmap(file, true);
         if (bitmap.parseHeaders() == BmpReaderError::Ok) {
+          LOG_DBG("SLP", "Randomly loading: %s/%s", sleepDir, files[randomFileIndex].c_str());
+          APP_STATE.pushRecentSleep(randomFileIndex);
+          APP_STATE.saveToFile();
           renderBitmapSleepScreen(bitmap);
           return;
         }
+        LOG_DBG("SLP", "Skipping invalid BMP file: %s", files[randomFileIndex].c_str());
       }
+      files.erase(files.begin() + randomFileIndex);
     }
   }
   // Look for sleep.bmp on the root of the sd card to determine if we should
@@ -399,8 +426,38 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
 
   const bool hasGreyscale = !preserveBackground && bitmap.hasGreyscale() &&
                             SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER;
+  const bool wantGreyscale = hasGreyscale && !SETTINGS.sleepCalendar;
 
-  renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+  // Try to decode BW + LSB + MSB in a single SD pass before displayBuffer() so
+  // grayscale transition happens immediately after BW without a 2-pass decode pause.
+  GrayPlaneBuffer lsbBuf;
+  GrayPlaneBuffer msbBuf;
+  bool singlePassReady = false;
+  if (wantGreyscale) {
+    // Reclaim reader SD font memory right before sleep so even ESP32-C3 has
+    // contiguous SRAM for grayscale planes (enterDeepSleep powers down next).
+    if (auto* fontCaches = renderer.getFontCacheManager()) fontCaches->releaseSdFontCaches();
+    sdFontSystem.releaseLoadedFamily(renderer);
+
+    const size_t planeBytes = renderer.getBufferSize();
+    constexpr size_t kHeadroomBytes = 28 * 1024;
+    if (planeBytes > 0 && msbBuf.allocate(planeBytes, kHeadroomBytes)) {
+      if (lsbBuf.allocate(planeBytes, kHeadroomBytes)) {
+        memset(lsbBuf.ptr, 0x00, planeBytes);
+        memset(msbBuf.ptr, 0x00, planeBytes);
+        singlePassReady = renderer.drawBitmapWithGrayscalePlanes(bitmap, x, y, pageWidth, pageHeight, lsbBuf.ptr,
+                                                                 msbBuf.ptr, cropX, cropY, true);
+        if (!singlePassReady) {
+          bitmap.rewindToData();
+          renderer.clearScreen();
+        }
+      }
+    }
+  }
+
+  if (!singlePassReady) {
+    renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+  }
 
   if (SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::INVERTED_BLACK_AND_WHITE) {
     renderer.invertScreen();
@@ -411,21 +468,53 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
 
   renderer.displayBuffer(SLEEP_REFRESH_MODE);
 
-  if (hasGreyscale && !SETTINGS.sleepCalendar) {
-    bitmap.rewindToData();
-    renderer.clearScreen(0x00);
-    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-    renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
-    renderer.copyGrayscaleLsbBuffers();
+  if (wantGreyscale) {
+    if (singlePassReady) {
+      renderer.copyGrayscaleBuffers(lsbBuf.ptr, msbBuf.ptr);
+      renderer.displayGrayBuffer();
+    } else if (msbBuf.ptr != nullptr) {
+      // Tier 2 fallback: build LSB (in framebuffer) + MSB together in one SD pass.
+      const size_t planeBytes = renderer.getBufferSize();
+      bitmap.rewindToData();
+      renderer.clearScreen(0x00);
+      memset(msbBuf.ptr, 0x00, planeBytes);
+      if (renderer.drawBitmapWithGrayscalePlanes(bitmap, x, y, pageWidth, pageHeight, renderer.getFrameBuffer(),
+                                                 msbBuf.ptr, cropX, cropY, false)) {
+        renderer.copyGrayscaleBuffers(renderer.getFrameBuffer(), msbBuf.ptr);
+        renderer.displayGrayBuffer();
+      } else {
+        bitmap.rewindToData();
+        renderer.clearScreen(0x00);
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+        renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+        renderer.copyGrayscaleLsbBuffers();
 
-    bitmap.rewindToData();
-    renderer.clearScreen(0x00);
-    renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-    renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
-    renderer.copyGrayscaleMsbBuffers();
+        bitmap.rewindToData();
+        renderer.clearScreen(0x00);
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+        renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+        renderer.copyGrayscaleMsbBuffers();
 
-    renderer.displayGrayBuffer();
-    renderer.setRenderMode(GfxRenderer::BW);
+        renderer.displayGrayBuffer();
+        renderer.setRenderMode(GfxRenderer::BW);
+      }
+    } else {
+      // Tier 3 fallback: original low-memory 3-pass grayscale.
+      bitmap.rewindToData();
+      renderer.clearScreen(0x00);
+      renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+      renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+      renderer.copyGrayscaleLsbBuffers();
+
+      bitmap.rewindToData();
+      renderer.clearScreen(0x00);
+      renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+      renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+      renderer.copyGrayscaleMsbBuffers();
+
+      renderer.displayGrayBuffer();
+      renderer.setRenderMode(GfxRenderer::BW);
+    }
   }
 }
 
