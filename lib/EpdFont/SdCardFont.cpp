@@ -407,7 +407,7 @@ void SdCardFont::computeStyleFileOffsets(PerStyle& s, uint32_t baseOffset) {
 
 // --- Load ---
 
-bool SdCardFont::load(const char* path) {
+bool SdCardFont::load(const char* path, uint8_t styleMask) {
   freeAll();
   if (strlen(path) >= sizeof(filePath_)) {
     LOG_ERR("SDCF", "Path too long (%zu bytes, max %zu)", strlen(path), sizeof(filePath_) - 1);
@@ -456,6 +456,7 @@ bool SdCardFont::load(const char* path) {
   }
 
   // Read style TOC
+  uint8_t loadedStyleCount = 0;
   for (uint8_t i = 0; i < styleCount; i++) {
     uint8_t tocBuf[STYLE_TOC_ENTRY_SIZE];
     if (file.read(tocBuf, STYLE_TOC_ENTRY_SIZE) != STYLE_TOC_ENTRY_SIZE) {
@@ -473,9 +474,13 @@ bool SdCardFont::load(const char* path) {
       LOG_ERR("SDCF", "Invalid styleId %u in TOC", styleId);
       continue;
     }
+    if ((styleMask & (1u << styleId)) == 0) {
+      continue;
+    }
 
     auto& s = styles_[styleId];
     s.present = true;
+    loadedStyleCount++;
     s.header.intervalCount = readU32(tocBuf + 4);
     s.header.glyphCount = readU32(tocBuf + 8);
     s.header.advanceY = tocBuf[12];
@@ -495,6 +500,7 @@ bool SdCardFont::load(const char* path) {
       LOG_ERR("SDCF", "Style %u: unreasonable counts (intervals=%u, glyphs=%u)", styleId, s.header.intervalCount,
               s.header.glyphCount);
       s.present = false;
+      if (loadedStyleCount > 0) loadedStyleCount--;
       continue;
     }
 
@@ -507,7 +513,14 @@ bool SdCardFont::load(const char* path) {
     }
   }
 
-  styleCount_ = styleCount;
+  if (loadedStyleCount == 0) {
+    LOG_ERR("SDCF", "No requested styles found (mask=0x%02X)", styleMask);
+    file.close();
+    freeAll();
+    return false;
+  }
+
+  styleCount_ = loadedStyleCount;
   contentHash_ = hash;
 
   // Load full intervals into RAM for each present style
@@ -628,7 +641,7 @@ int32_t SdCardFont::findGlobalGlyphIndex(const PerStyle& s, uint32_t codepoint) 
 
 // --- Prewarm ---
 
-int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly) {
+int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOnly, bool loadKernLig) {
   lastPrewarmFailed_ = false;
   if (!loaded_) return -1;
   styleMask = resolveStyleMask(styleMask);
@@ -685,7 +698,7 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   // Skip during metadata-only prewarm (layout measurement) to avoid loading
   // kern/lig data for all styles upfront (~22KB per style). Kern/lig is
   // loaded per-style in prewarmStyle() during the full render prewarm instead.
-  if (!metadataOnly) {
+  if (!metadataOnly && loadKernLig) {
     for (uint8_t si = 0; si < MAX_STYLES; si++) {
       if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
       auto& s = styles_[si];
@@ -727,14 +740,15 @@ int SdCardFont::prewarm(const char* utf8Text, uint8_t styleMask, bool metadataOn
   int totalMissed = 0;
   for (uint8_t si = 0; si < MAX_STYLES; si++) {
     if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
-    totalMissed += prewarmStyle(si, codepoints.get(), cpCount, metadataOnly);
+    totalMissed += prewarmStyle(si, codepoints.get(), cpCount, metadataOnly, loadKernLig);
   }
 
   stats_.prewarmTotalMs = millis() - startMs;
   return totalMissed;
 }
 
-int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint32_t cpCount, bool metadataOnly) {
+int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint32_t cpCount, bool metadataOnly,
+                             bool loadKernLig) {
   auto& s = styles_[styleIdx];
   bool prewarmFailed = true;
   struct FailGuard {
@@ -1236,7 +1250,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   // Lazy-load kern/ligature data (skip during metadata-only prewarm to avoid
   // ~22KB per style allocation during layout measurement — layout only needs advanceX)
   bool kernLigOk = false;
-  if (!metadataOnly) {
+  if (!metadataOnly && loadKernLig) {
     kernLigOk = loadStyleKernLigatureData(s);
   }
 
